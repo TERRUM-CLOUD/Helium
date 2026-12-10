@@ -555,7 +555,22 @@ fun HeliumApp(context: Context) {
 }
 
 @Composable
-private fun HomeScreen(
+private fun PowerGlyph(color: Color) {
+    androidx.compose.foundation.Canvas(Modifier.size(42.dp)) {
+        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        drawArc(color, 42f, 276f, false,
+            androidx.compose.ui.geometry.Offset(5.dp.toPx(), 5.dp.toPx()),
+            androidx.compose.ui.geometry.Size(size.width - 10.dp.toPx(), size.height - 10.dp.toPx()), style = stroke)
+        drawLine(color, androidx.compose.ui.geometry.Offset(cx, 1.dp.toPx()),
+            androidx.compose.ui.geometry.Offset(cx, size.height * .48f), strokeWidth = 3.2.dp.toPx(),
+            cap = androidx.compose.ui.graphics.StrokeCap.Round)
+    }
+}
+
+@Composable
+fun HomeScreen(
     profile: Profile?, count: Int, subscriptionCount: Int,
     onChoose: () -> Unit, onImport: () -> Unit, onSubscribe: () -> Unit, notice: String,
     connectionState: String, onConnect: () -> Unit, onDisconnect: () -> Unit,
@@ -602,7 +617,7 @@ private fun HomeScreen(
                         .clickable(enabled = !busy && profile != null, onClick = action),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("⏻", color = if (connected) Color(0xFF66E6B5) else Accent, fontSize = 54.sp, fontWeight = FontWeight.Light)
+                    PowerGlyph(color = if (connected) Color(0xFF66E6B5) else Accent)
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -742,6 +757,19 @@ private fun PingPulse() {
 }
 
 @Composable
+private fun FilterPill(title: String, value: String, onClick: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().background(Surface, RoundedCornerShape(13.dp))
+            .border(1.dp, Color(0xFF29323C), RoundedCornerShape(13.dp))
+            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 9.dp)
+    ) {
+        Text(title.uppercase(), color = Muted, fontSize = 8.sp, letterSpacing = .8.sp)
+        Text(value, color = if (value == "Все") White else Accent, fontSize = 11.sp,
+            fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
 private fun ProfilesScreen(
     profiles: List<Profile>, subscriptions: List<Subscription>, selected: String?,
     pingResults: Map<String, XrayBridge.ProbeResult>, pingAllBusy: Boolean, sortMode: String,
@@ -753,14 +781,40 @@ private fun ProfilesScreen(
     var deleteTarget by remember { mutableStateOf<Profile?>(null) }
     var deleteSubTarget by remember { mutableStateOf<Subscription?>(null) }
     var expandedProfile by remember { mutableStateOf<String?>(null) }
-    val displayedProfiles = remember(profiles, pingResults, sortMode) {
+    var searchText by remember { mutableStateOf("") }
+    var protocolFilter by remember { mutableStateOf("Все") }
+    var transportFilter by remember { mutableStateOf("Все") }
+    var availabilityFilter by remember { mutableStateOf("Все") }
+    var showProtocolMenu by remember { mutableStateOf(false) }
+    var showTransportMenu by remember { mutableStateOf(false) }
+    var showAvailabilityMenu by remember { mutableStateOf(false) }
+    val protocolOptions = listOf("Все") + profiles.map { extractProfileDetails(it).protocol }.distinct().sorted()
+    val transportOptions = listOf("Все") + profiles.map { extractProfileDetails(it).transport }.distinct().sorted()
+    val displayedProfiles = remember(profiles, pingResults, sortMode, searchText, protocolFilter, transportFilter, availabilityFilter) {
+        val filtered = profiles.filter { p ->
+            val d = extractProfileDetails(p)
+            val queryMatch = searchText.isBlank() || listOf(p.name, p.address, d.protocol, d.transport, d.security)
+                .any { it.contains(searchText.trim(), ignoreCase = true) }
+            val protocolMatch = protocolFilter == "Все" || d.protocol.equals(protocolFilter, true)
+            val transportMatch = transportFilter == "Все" || d.transport.equals(transportFilter, true)
+            val result = pingResults[p.id]
+            val availabilityMatch = when (availabilityFilter) {
+                "Доступные" -> result?.success == true
+                "Недоступные" -> result != null && !result.success
+                "Не проверены" -> result == null
+                else -> true
+            }
+            queryMatch && protocolMatch && transportMatch && availabilityMatch
+        }
         when (sortMode) {
-            "latency" -> profiles.sortedWith(compareBy<Profile> {
+            "latency" -> filtered.sortedWith(compareBy<Profile> {
                 val r = pingResults[it.id]
                 when { r == null -> 2; r.success && r.delayMs != null -> 0; else -> 1 }
             }.thenBy { pingResults[it.id]?.delayMs ?: Long.MAX_VALUE })
-            "name" -> profiles.sortedBy { it.name.lowercase() }
-            else -> profiles
+            "name" -> filtered.sortedBy { it.name.lowercase() }
+            "protocol" -> filtered.sortedBy { extractProfileDetails(it).protocol.lowercase() }
+            "address" -> filtered.sortedBy { it.address.lowercase() }
+            else -> filtered
         }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
@@ -783,17 +837,60 @@ private fun ProfilesScreen(
                 if (pingAllBusy) { PingPulse(); Spacer(Modifier.width(7.dp)) }
                 Text(if (pingAllBusy) "ПРОВЕРЯЕМ…" else "↗ ПИНГ ВСЕХ", color = Accent, fontSize = 10.sp)
             }
-            TextButton(onClick = { onSortChange("latency") }) {
-                Text(if (sortMode == "latency") "● Пинг" else "Пинг", color = if (sortMode == "latency") Accent else Muted, fontSize = 10.sp)
-            }
-            TextButton(onClick = { onSortChange("name") }) {
-                Text(if (sortMode == "name") "● Имя" else "Имя", color = if (sortMode == "name") Accent else Muted, fontSize = 10.sp)
-            }
-            TextButton(onClick = { onSortChange("original") }) {
-                Text("Сброс", color = if (sortMode == "original") Accent else Muted, fontSize = 10.sp)
+            var sortMenu by remember { mutableStateOf(false) }
+            Box {
+                TextButton(onClick = { sortMenu = true }) {
+                    Text("СОРТИРОВКА  ▾", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                }
+                DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                    listOf("latency" to "По задержке", "name" to "По имени", "protocol" to "По протоколу", "address" to "По адресу", "original" to "Исходный порядок").forEach { (key, label) ->
+                        DropdownMenuItem(text = { Text(label) }, onClick = { onSortChange(key); sortMenu = false })
+                    }
+                }
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = searchText, onValueChange = { searchText = it },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text("Поиск по имени, адресу, параметрам", color = Muted, fontSize = 12.sp) },
+            singleLine = true, shape = RoundedCornerShape(15.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = White, unfocusedTextColor = White,
+                focusedBorderColor = Accent, unfocusedBorderColor = Color(0xFF29323C),
+                cursorColor = Accent, focusedContainerColor = Surface, unfocusedContainerColor = Surface
+            )
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Box(Modifier.weight(1f)) {
+                FilterPill("Протокол", protocolFilter, { showProtocolMenu = true })
+                DropdownMenu(showProtocolMenu, { showProtocolMenu = false }) {
+                    protocolOptions.forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { protocolFilter = option; showProtocolMenu = false }) }
+                }
+            }
+            Box(Modifier.weight(1f)) {
+                FilterPill("Транспорт", transportFilter, { showTransportMenu = true })
+                DropdownMenu(showTransportMenu, { showTransportMenu = false }) {
+                    transportOptions.forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { transportFilter = option; showTransportMenu = false }) }
+                }
+            }
+            Box(Modifier.weight(1f)) {
+                FilterPill("Статус", availabilityFilter, { showAvailabilityMenu = true })
+                DropdownMenu(showAvailabilityMenu, { showAvailabilityMenu = false }) {
+                    listOf("Все", "Доступные", "Недоступные", "Не проверены").forEach { option ->
+                        DropdownMenuItem(text = { Text(option) }, onClick = { availabilityFilter = option; showAvailabilityMenu = false })
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("НАЙДЕНО  ${displayedProfiles.size} / ${profiles.size}", color = Muted, fontSize = 9.sp, letterSpacing = 1.sp)
+            TextButton(onClick = { searchText = ""; protocolFilter = "Все"; transportFilter = "Все"; availabilityFilter = "Все"; onSortChange("original") }) {
+                Text("Сбросить фильтры", color = Accent, fontSize = 10.sp)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
             if (subscriptions.isNotEmpty()) {
                 item { SectionLabel("ПОДПИСКИ", "${subscriptions.size}") }
