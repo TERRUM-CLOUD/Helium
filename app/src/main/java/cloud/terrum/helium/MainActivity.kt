@@ -2,6 +2,7 @@ package cloud.terrum.helium
 
 import android.content.Context
 import android.content.Intent
+import android.content.ClipData
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.Manifest
@@ -22,6 +23,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,6 +39,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.Image
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
@@ -45,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.text.style.TextAlign
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -97,7 +103,11 @@ data class Subscription(
     val totalBytes: Long? = null,
     val expireAt: Long? = null,
     val webPageUrl: String? = null,
-    val supportUrl: String? = null
+    val supportUrl: String? = null,
+    val bannerUrl: String? = null,
+    val announcement: String? = null,
+    val profileTitle: String? = null,
+    val updateInterval: Long? = null
 )
 
 data class SubscriptionResponse(
@@ -107,10 +117,14 @@ data class SubscriptionResponse(
     val totalBytes: Long?,
     val expireAt: Long?,
     val webPageUrl: String?,
-    val supportUrl: String?
+    val supportUrl: String?,
+    val bannerUrl: String? = null,
+    val announcement: String? = null,
+    val profileTitle: String? = null,
+    val updateInterval: Long? = null
 ) {
     fun metadata(id: String, name: String, url: String, updatedAt: Long = System.currentTimeMillis()) =
-        Subscription(id, name, url, updatedAt, uploadBytes, downloadBytes, totalBytes, expireAt, webPageUrl, supportUrl)
+        Subscription(id, name, url, updatedAt, uploadBytes, downloadBytes, totalBytes, expireAt, webPageUrl, supportUrl, bannerUrl, announcement, profileTitle, updateInterval)
 }
 
 private class ProfileStore(context: Context) {
@@ -149,7 +163,11 @@ private class ProfileStore(context: Context) {
                 o.optLong("totalBytes").takeIf { o.has("totalBytes") && !o.isNull("totalBytes") },
                 o.optLong("expireAt").takeIf { o.has("expireAt") && !o.isNull("expireAt") },
                 o.optString("webPageUrl").takeIf { it.isNotBlank() },
-                o.optString("supportUrl").takeIf { it.isNotBlank() }
+                o.optString("supportUrl").takeIf { it.isNotBlank() },
+                o.optString("bannerUrl").takeIf { it.isNotBlank() },
+                o.optString("announcement").takeIf { it.isNotBlank() },
+                o.optString("profileTitle").takeIf { it.isNotBlank() },
+                o.optLong("updateInterval").takeIf { o.has("updateInterval") && !o.isNull("updateInterval") }
             ) }
     }.getOrDefault(emptyList())
     fun saveSubscriptions(items: List<Subscription>) {
@@ -158,7 +176,9 @@ private class ProfileStore(context: Context) {
             .put("url", sub.url).put("updatedAt", sub.updatedAt)
             .put("uploadBytes", sub.uploadBytes).put("downloadBytes", sub.downloadBytes)
             .put("totalBytes", sub.totalBytes).put("expireAt", sub.expireAt)
-            .put("webPageUrl", sub.webPageUrl ?: "").put("supportUrl", sub.supportUrl ?: "")) }
+            .put("webPageUrl", sub.webPageUrl ?: "").put("supportUrl", sub.supportUrl ?: "")
+            .put("bannerUrl", sub.bannerUrl ?: "").put("announcement", sub.announcement ?: "")
+            .put("profileTitle", sub.profileTitle ?: "").put("updateInterval", sub.updateInterval)) }
         prefs.edit().putString("subscriptions",a.toString()).apply()
     }
 }
@@ -373,7 +393,7 @@ fun HeliumApp(context: Context) {
                             }
                         }
                     )
-                    1 -> ProfilesScreen(profiles, subscriptions, selectedProfile,
+                    1 -> ProfilesScreen(profiles, subscriptions, selectedProfile, proMode,
                         pingResults = pingResults.toMap(), pingAllBusy = pingAllBusy, sortMode = profileSort,
                         onSortChange = { profileSort = it },
                         onPingAll = {
@@ -411,22 +431,24 @@ fun HeliumApp(context: Context) {
                                 store.saveSelectedProfileId(selectedProfile)
                             }
                         },
-                        onTestProfile = { profile ->
-                            selectedProfile = profile.id
-                            store.saveSelectedProfileId(profile.id)
-                            selectedTab = 0
+                        onPingProfile = { profile ->
                             if (vpnState in setOf("CONNECTED", "CONNECTING", "DISCONNECTING")) {
-                                homePingText = "Отключите VPN для проверки задержки"
+                                notice = "Отключите VPN для проверки задержки"
                             } else if (!homePingBusy && !fastestBusy) scope.launch {
                                 homePingBusy = true
-                                homePingText = "Проверяем ${profile.name}…"
+                                pingResults[profile.id] = XrayBridge.ProbeResult(false, null, "Проверка…")
                                 try {
                                     val result = withContext(Dispatchers.IO) { XrayBridge.testProfiles(listOf(profile), XrayGeoData.ensure(context).absolutePath, 6).first() }
-                                    homePingText = if (result.success) "${profile.name}: ${result.delayMs} мс" else "${profile.name}: ${result.error ?: "сервер не ответил"}"
+                                    pingResults[profile.id] = result
                                 } catch (e: Exception) {
-                                    homePingText = "Ошибка проверки: ${e.message ?: e.javaClass.simpleName}"
+                                    pingResults[profile.id] = XrayBridge.ProbeResult(false, null, e.message ?: "Ошибка проверки")
                                 } finally { homePingBusy = false }
                             }
+                        },
+                        onConnectProfile = { profile ->
+                            selectedProfile = profile.id
+                            store.saveSelectedProfileId(profile.id)
+                            requestVpnConnection(profile)
                         },
                         onTestSubscription = { sub ->
                             selectedTab = 0
@@ -467,13 +489,17 @@ fun HeliumApp(context: Context) {
                                     profiles = profiles.filterNot { it.sourceId == sub.id } + imported
                                     store.saveProfiles(profiles)
                                     subscriptions = subscriptions.map { existing ->
-                                        if (existing.id == sub.id) response.metadata(sub.id, sub.name, sub.url).copy(
+                                        if (existing.id == sub.id) response.metadata(sub.id, response.profileTitle?.takeIf { it.isNotBlank() } ?: sub.name, sub.url).copy(
                                             uploadBytes = response.uploadBytes ?: existing.uploadBytes,
                                             downloadBytes = response.downloadBytes ?: existing.downloadBytes,
                                             totalBytes = response.totalBytes ?: existing.totalBytes,
                                             expireAt = response.expireAt ?: existing.expireAt,
                                             webPageUrl = response.webPageUrl ?: existing.webPageUrl,
-                                            supportUrl = response.supportUrl ?: existing.supportUrl
+                                            supportUrl = response.supportUrl ?: existing.supportUrl,
+                                            bannerUrl = response.bannerUrl ?: existing.bannerUrl,
+                                            announcement = response.announcement ?: existing.announcement,
+                                            profileTitle = response.profileTitle ?: existing.profileTitle,
+                                            updateInterval = response.updateInterval ?: existing.updateInterval
                                         ) else existing
                                     }
                                     store.saveSubscriptions(subscriptions)
@@ -486,22 +512,33 @@ fun HeliumApp(context: Context) {
                             profiles = profiles.filterNot { it.sourceId == sub.id }; store.saveProfiles(profiles)
                         }
                     )
-                    else -> SettingsScreen()
+                    else -> SettingsScreen(
+                        proMode = proMode,
+                        onProModeChange = { enabled -> proMode = enabled; context.getSharedPreferences("helium_store", Context.MODE_PRIVATE).edit().putBoolean("pro_mode", enabled).apply() },
+                        subscriptionCount = subscriptions.size
+                    )
                 }
             }
-            NavigationBar(containerColor = Color(0xFF0D1116), contentColor = White) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    .background(Color(0xFF11151B), RoundedCornerShape(22.dp))
+                    .border(1.dp, Color(0xFF292F38), RoundedCornerShape(22.dp))
+                    .padding(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 listOf("Главная", "Профили", "Настройки").forEachIndexed { index, label ->
-                    NavigationBarItem(
-                        selected = selectedTab == index,
-                        onClick = { selectedTab = index },
-                        icon = { Text(listOf("◉", "⌘", "⚙")[index], fontSize = 19.sp) },
-                        label = { Text(label, fontSize = 11.sp) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Accent, selectedTextColor = Accent,
-                            indicatorColor = Color(0xFF303030), unselectedIconColor = Muted,
-                            unselectedTextColor = Muted
-                        )
-                    )
+                    val active = selectedTab == index
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(17.dp))
+                            .background(if (active) Color(0xFF30353D) else Color.Transparent)
+                            .clickable { selectedTab = index }.padding(vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(listOf("⌂", "▤", "⚙")[index], color = if (active) White else Muted, fontSize = 19.sp)
+                        Text(label, color = if (active) White else Muted, fontSize = 9.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+                    }
                 }
             }
         }
@@ -543,7 +580,8 @@ fun HeliumApp(context: Context) {
                         val id = UUID.randomUUID().toString()
                         val imported = parsePayload(response.body, id, true)
                         if (imported.isEmpty()) throw IllegalArgumentException(subscriptionFormatHint(url, response.body))
-                        val sub = response.metadata(id, name.ifBlank { "Моя подписка" }, url)
+                        val resolvedName = response.profileTitle?.takeIf { it.isNotBlank() } ?: name.takeIf { it.isNotBlank() } ?: URL(url).host
+                        val sub = response.metadata(id, resolvedName, url)
                         subscriptions = subscriptions + sub
                         store.saveSubscriptions(subscriptions)
                         profiles = profiles + imported
@@ -740,8 +778,8 @@ fun HomeScreen(
             Spacer(Modifier.height(8.dp))
             Text(notice, color = Muted, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
+        }
     }
-}
 
 @Composable
 private fun PingPulse() {
@@ -784,18 +822,24 @@ private fun FilterPill(title: String, value: String, onClick: () -> Unit) {
     }
 }
 
+
 @Composable
 private fun ProfilesScreen(
-    profiles: List<Profile>, subscriptions: List<Subscription>, selected: String?,
+    profiles: List<Profile>, subscriptions: List<Subscription>, selected: String?, proMode: Boolean,
     pingResults: Map<String, XrayBridge.ProbeResult>, pingAllBusy: Boolean, sortMode: String,
     onSortChange: (String) -> Unit, onPingAll: () -> Unit,
     onSelect: (String) -> Unit, onImport: () -> Unit, onSubscribe: () -> Unit,
-    onDelete: (String) -> Unit, onTestProfile: (Profile) -> Unit, onTestSubscription: (Subscription) -> Unit,
+    onDelete: (String) -> Unit, onPingProfile: (Profile) -> Unit, onConnectProfile: (Profile) -> Unit, onTestSubscription: (Subscription) -> Unit,
     onRefresh: (Subscription) -> Unit, onDeleteSubscription: (Subscription) -> Unit
 ) {
     var deleteTarget by remember { mutableStateOf<Profile?>(null) }
+    var menuTarget by remember { mutableStateOf<Profile?>(null) }
+    var configTarget by remember { mutableStateOf<Profile?>(null) }
+    var qrTarget by remember { mutableStateOf<Profile?>(null) }
+    val context = LocalContext.current
     var deleteSubTarget by remember { mutableStateOf<Subscription?>(null) }
     var expandedProfile by remember { mutableStateOf<String?>(null) }
+    var expandedSubscription by remember { mutableStateOf<String?>(null) }
     var filtersExpanded by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
     var protocolFilter by remember { mutableStateOf("Все") }
@@ -804,12 +848,13 @@ private fun ProfilesScreen(
     var showProtocolMenu by remember { mutableStateOf(false) }
     var showTransportMenu by remember { mutableStateOf(false) }
     var showAvailabilityMenu by remember { mutableStateOf(false) }
+    var sortMenu by remember { mutableStateOf(false) }
     val protocolOptions = listOf("Все") + profiles.map { extractProfileDetails(it).protocol }.distinct().sorted()
     val transportOptions = listOf("Все") + profiles.map { extractProfileDetails(it).transport }.distinct().sorted()
     val displayedProfiles = remember(profiles, pingResults, sortMode, searchText, protocolFilter, transportFilter, availabilityFilter) {
         val filtered = profiles.filter { p ->
             val d = extractProfileDetails(p)
-            val queryMatch = searchText.isBlank() || listOf(p.name, p.address, d.protocol, d.transport, d.security)
+            val queryMatch = searchText.isBlank() || listOf(p.name, p.address, d.protocol, d.transport, d.security, d.endpoint)
                 .any { it.contains(searchText.trim(), ignoreCase = true) }
             val protocolMatch = protocolFilter == "Все" || d.protocol.equals(protocolFilter, true)
             val transportMatch = transportFilter == "Все" || d.transport.equals(transportFilter, true)
@@ -833,185 +878,233 @@ private fun ProfilesScreen(
             else -> filtered
         }
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column {
-                Text("Профили", color = White, fontSize = 29.sp, fontWeight = FontWeight.Bold)
+    val activeFilters = listOf(protocolFilter != "Все", transportFilter != "Все", availabilityFilter != "Все", searchText.isNotBlank()).count { it }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Профили", color = White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
                 Text("${profiles.size} серверов · ${subscriptions.size} подписок", color = Muted, fontSize = 12.sp)
             }
-            TextButton(onClick = onImport) { Text("＋ Импорт", color = Accent, fontWeight = FontWeight.SemiBold) }
+            TextButton(onClick = onImport) { Text("+ Импорт", color = White, fontWeight = FontWeight.SemiBold) }
         }
-        Spacer(Modifier.height(14.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            OutlinedButton(onClick = onImport, shape = RoundedCornerShape(24.dp)) { Text("Ссылка / файл", fontSize = 11.sp) }
-            OutlinedButton(onClick = onSubscribe, shape = RoundedCornerShape(24.dp)) { Text("Подписка", fontSize = 11.sp) }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            OutlinedButton(onClick = onImport, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(vertical = 9.dp)) { Text("Ссылка / файл", fontSize = 11.sp, color = Muted) }
+            OutlinedButton(onClick = onSubscribe, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(vertical = 9.dp)) { Text("Добавить подписку", fontSize = 11.sp, color = Muted) }
         }
-        Spacer(Modifier.height(9.dp))
-        val activeFilters = listOf(protocolFilter != "Все", transportFilter != "Все", availabilityFilter != "Все", searchText.isNotBlank()).count { it }
-        var sortMenu by remember { mutableStateOf(false) }
-        Row(Modifier.fillMaxWidth().background(Surface, RoundedCornerShape(14.dp)).clickable { filtersExpanded = !filtersExpanded }.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Text("ФИЛЬТРЫ И СОРТИРОВКА", color = White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .8.sp, modifier = Modifier.weight(1f))
-            if (activeFilters > 0) Text("$activeFilters активн.  ·  ", color = Muted, fontSize = 10.sp)
-            Text(if (filtersExpanded) "СВЕРНУТЬ  −" else "РАЗВЕРНУТЬ  +", color = White, fontSize = 9.sp, fontWeight = FontWeight.Medium)
-        }
-        if (filtersExpanded) {
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            OutlinedButton(onClick = onPingAll, enabled = !pingAllBusy && profiles.isNotEmpty(), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
-                if (pingAllBusy) { PingPulse(); Spacer(Modifier.width(7.dp)) }
-                Text(if (pingAllBusy) "ПРОВЕРЯЕМ…" else "ПИНГ ВСЕХ", color = Accent, fontSize = 10.sp)
-            }
-            Box {
-                TextButton(onClick = { sortMenu = true }) { Text("СОРТИРОВКА  ▾", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold) }
-                DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                    listOf("latency" to "По задержке", "name" to "По имени", "protocol" to "По протоколу", "address" to "По адресу", "original" to "Исходный порядок").forEach { (key, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { onSortChange(key); sortMenu = false }) }
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         OutlinedTextField(
             value = searchText, onValueChange = { searchText = it },
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("Поиск по имени, адресу, параметрам", color = Muted, fontSize = 12.sp) },
-            singleLine = true, shape = RoundedCornerShape(15.dp),
+            placeholder = { Text("⌕  Поиск серверов…", color = Muted, fontSize = 13.sp) },
+            singleLine = true, shape = RoundedCornerShape(16.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = White, unfocusedTextColor = White,
-                focusedBorderColor = Accent, unfocusedBorderColor = Color(0xFF29323C),
-                cursorColor = Accent, focusedContainerColor = Surface, unfocusedContainerColor = Surface
+                focusedBorderColor = Color(0xFF59616B), unfocusedBorderColor = Color(0xFF252A32),
+                cursorColor = White, focusedContainerColor = Surface, unfocusedContainerColor = Surface
             )
         )
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Box(Modifier.weight(1f)) {
-                FilterPill("Протокол", protocolFilter, { showProtocolMenu = true })
-                DropdownMenu(showProtocolMenu, { showProtocolMenu = false }) {
-                    protocolOptions.forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { protocolFilter = option; showProtocolMenu = false }) }
-                }
-            }
-            Box(Modifier.weight(1f)) {
-                FilterPill("Транспорт", transportFilter, { showTransportMenu = true })
-                DropdownMenu(showTransportMenu, { showTransportMenu = false }) {
-                    transportOptions.forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { transportFilter = option; showTransportMenu = false }) }
-                }
-            }
-            Box(Modifier.weight(1f)) {
-                FilterPill("Статус", availabilityFilter, { showAvailabilityMenu = true })
-                DropdownMenu(showAvailabilityMenu, { showAvailabilityMenu = false }) {
-                    listOf("Все", "Доступные", "Недоступные", "Не проверены").forEach { option ->
-                        DropdownMenuItem(text = { Text(option) }, onClick = { availabilityFilter = option; showAvailabilityMenu = false })
+        Spacer(Modifier.height(9.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("Все") .plus(protocolOptions.filter { it != "Все" }).take(if (proMode) 6 else 4).forEach { option ->
+                val selectedFilter = protocolFilter == option
+                Surface(
+                    modifier = Modifier.weight(1f).clickable { protocolFilter = option },
+                    color = if (selectedFilter) Color(0xFFE6E8EB) else Surface,
+                    shape = RoundedCornerShape(11.dp)
+                ) {
+                    Box(Modifier.padding(horizontal = 3.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+                        Text(option, color = if (selectedFilter) Bg else Muted, fontSize = if (option.length > 9) 9.sp else 10.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (selectedFilter) FontWeight.Bold else FontWeight.Medium)
                     }
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("НАЙДЕНО  ${displayedProfiles.size} / ${profiles.size}", color = Muted, fontSize = 9.sp, letterSpacing = 1.sp)
-            TextButton(onClick = { searchText = ""; protocolFilter = "Все"; transportFilter = "Все"; availabilityFilter = "Все"; onSortChange("original") }) {
-                Text("Сбросить фильтры", color = Accent, fontSize = 10.sp)
+        Spacer(Modifier.height(9.dp))
+        Row(Modifier.fillMaxWidth().background(Surface, RoundedCornerShape(13.dp)).clickable { filtersExpanded = !filtersExpanded }
+            .padding(horizontal = 13.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("ФИЛЬТРЫ И СОРТИРОВКА", color = White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                letterSpacing = .7.sp, modifier = Modifier.weight(1f))
+            if (activeFilters > 0) Text("$activeFilters активн. · ", color = Muted, fontSize = 9.sp)
+            Text(if (filtersExpanded) "СВЕРНУТЬ −" else "НАСТРОИТЬ +", color = Muted, fontSize = 9.sp)
+        }
+        if (filtersExpanded) {
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedButton(onClick = onPingAll, enabled = !pingAllBusy && profiles.isNotEmpty(),
+                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 7.dp)) {
+                    if (pingAllBusy) PingPulse()
+                    Text(if (pingAllBusy) "Проверка…" else "Пинг всех", color = White, fontSize = 9.sp)
+                }
+                Box {
+                    TextButton(onClick = { sortMenu = true }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                        Text("Сортировка ▾", color = White, fontSize = 9.sp)
+                    }
+                    DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
+                        listOf("latency" to "По задержке", "name" to "По имени", "protocol" to "По протоколу", "address" to "По адресу", "original" to "Исходный порядок").forEach { (key, label) ->
+                            DropdownMenuItem(text = { Text(label) }, onClick = { onSortChange(key); sortMenu = false })
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.weight(1f)) {
+                    FilterPill("Протокол", protocolFilter, { showProtocolMenu = true })
+                    DropdownMenu(showProtocolMenu, { showProtocolMenu = false }) {
+                        protocolOptions.forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { protocolFilter = option; showProtocolMenu = false }) }
+                    }
+                }
+                Box(Modifier.weight(1f)) {
+                    FilterPill("Транспорт", transportFilter, { showTransportMenu = true })
+                    DropdownMenu(showTransportMenu, { showTransportMenu = false }) {
+                        transportOptions.forEach { option -> DropdownMenuItem(text = { Text(option) }, onClick = { transportFilter = option; showTransportMenu = false }) }
+                    }
+                }
+                Box(Modifier.weight(1f)) {
+                    FilterPill("Статус", availabilityFilter, { showAvailabilityMenu = true })
+                    DropdownMenu(showAvailabilityMenu, { showAvailabilityMenu = false }) {
+                        listOf("Все", "Доступные", "Недоступные", "Не проверены").forEach { option ->
+                            DropdownMenuItem(text = { Text(option) }, onClick = { availabilityFilter = option; showAvailabilityMenu = false })
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("${displayedProfiles.size} / ${profiles.size} серверов", color = Muted, fontSize = 9.sp)
+                TextButton(onClick = { searchText = ""; protocolFilter = "Все"; transportFilter = "Все"; availabilityFilter = "Все"; onSortChange("original") }) {
+                    Text("Сбросить", color = Muted, fontSize = 9.sp)
+                }
             }
         }
-        }
-        Spacer(Modifier.height(6.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (proMode) 8.dp else 5.dp),
+            contentPadding = PaddingValues(top = 10.dp, bottom = 18.dp)) {
             if (subscriptions.isNotEmpty()) {
                 item { SectionLabel("ПОДПИСКИ", "${subscriptions.size}") }
                 items(subscriptions, key = { "sub-${it.id}" }) { sub ->
-                    Row(Modifier.fillMaxWidth().background(Surface, RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 15.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(38.dp).background(Color(0xFF303030), CircleShape), contentAlignment = Alignment.Center) {
-                            Text("↻", color = Accent, fontSize = 20.sp)
-                        }
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(sub.name, color = White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                            Text("${profiles.count { it.sourceId == sub.id }} серверов · подписка", color = Muted, fontSize = 11.sp)
-                            val used = (sub.uploadBytes ?: 0L) + (sub.downloadBytes ?: 0L)
-                            if (sub.uploadBytes != null || sub.downloadBytes != null || sub.totalBytes != null) {
-                                Text("Использовано: ${formatBytes(used)}${sub.totalBytes?.let { " / ${formatBytes(it)}" } ?: ""}", color = Muted, fontSize = 11.sp)
+                    val expanded = expandedSubscription == sub.id
+                    Column(Modifier.fillMaxWidth().background(Surface, RoundedCornerShape(16.dp))
+                        .border(1.dp, Color(0xFF252A32), RoundedCornerShape(16.dp))) {
+                        Row(Modifier.fillMaxWidth().clickable { expandedSubscription = if (expanded) null else sub.id }
+                            .padding(horizontal = 13.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (expanded) "⌄" else "›", color = Muted, fontSize = 19.sp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(sub.name, color = White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("${profiles.count { it.sourceId == sub.id }} серверов · подписка", color = Muted, fontSize = 10.sp)
                             }
-                            sub.expireAt?.takeIf { it > 0L }?.let {
-                                Text("Действует до: ${formatExpiry(it)}", color = Muted, fontSize = 11.sp)
-                            }
-                            val context = LocalContext.current
-                            sub.webPageUrl?.let { link ->
-                                Text("Сайт подписки", color = Accent, fontSize = 11.sp,
-                                    modifier = Modifier.clickable { openExternalUrl(context, link) })
-                            }
-                            sub.supportUrl?.let { link ->
-                                Text("Техподдержка", color = Accent, fontSize = 11.sp,
-                                    modifier = Modifier.clickable { openExternalUrl(context, link) })
+                            if (proMode) {
+                                IconAction("↻", "Обновить подписку", onClick = { onRefresh(sub) })
+                                IconAction("⋯", "Действия подписки", onClick = { expandedSubscription = if (expanded) null else sub.id })
+                            } else {
+                                TextButton(onClick = { onRefresh(sub) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                                    Text("Обновить", color = Muted, fontSize = 10.sp)
+                                }
                             }
                         }
-                        IconAction("✓", "Проверить подписку", onClick = { onTestSubscription(sub) }, tint = Accent)
-                        IconAction("↻", "Обновить подписку", onClick = { onRefresh(sub) }, tint = Accent)
-                        IconAction("×", "Удалить подписку", onClick = { deleteSubTarget = sub })
+                        if (expanded) {
+                            HorizontalDivider(color = Color(0xFF252A32))
+                            Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                if (!sub.profileTitle.isNullOrBlank()) Text(sub.profileTitle, color = White, fontSize = 11.sp)
+                                if (!sub.announcement.isNullOrBlank()) Text(sub.announcement, color = Muted, fontSize = 11.sp, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                                sub.bannerUrl?.takeIf { it.isNotBlank() }?.let { SubscriptionBanner(it) }
+                                val used = (sub.uploadBytes ?: 0L) + (sub.downloadBytes ?: 0L)
+                                if (sub.uploadBytes != null || sub.downloadBytes != null || sub.totalBytes != null)
+                                    Text("Трафик: ${formatBytes(used)} / ${sub.totalBytes?.let(::formatBytes) ?: "∞"}", color = Muted, fontSize = 10.sp)
+                                sub.expireAt?.takeIf { it > 0L }?.let { Text("Действует до: ${formatExpiry(it)}", color = Muted, fontSize = 10.sp) }
+                                sub.updateInterval?.takeIf { it > 0 }?.let { Text("Обновление: каждые $it мин.", color = Muted, fontSize = 10.sp) }
+                                val context = LocalContext.current
+                                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    sub.webPageUrl?.let { Text("Сайт подписки", color = White, fontSize = 10.sp, modifier = Modifier.clickable { openExternalUrl(context, it) }) }
+                                    sub.supportUrl?.let { Text("Поддержка", color = White, fontSize = 10.sp, modifier = Modifier.clickable { openExternalUrl(context, it) }) }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = { onTestSubscription(sub) }) { Text("Проверить", color = Muted, fontSize = 10.sp) }
+                                    TextButton(onClick = { onRefresh(sub) }) { Text("Обновить", color = White, fontSize = 10.sp) }
+                                    TextButton(onClick = { deleteSubTarget = sub }) { Text("Удалить", color = Muted, fontSize = 10.sp) }
+                                }
+                            }
+                        }
                     }
                 }
             }
-            item { SectionLabel("СЕРВЕРЫ", "${profiles.size}") }
+            item { SectionLabel("СЕРВЕРЫ", "${displayedProfiles.size}") }
             items(displayedProfiles, key = { it.id }) { profile ->
                 val details = remember(profile.raw, profile.protocol, profile.address) { extractProfileDetails(profile) }
                 val isSelected = profile.id == selected
                 val isExpanded = expandedProfile == profile.id
-                Column(
-                    Modifier.fillMaxWidth()
-                        .background(if (isSelected) Color(0xFF292929) else Surface, RoundedCornerShape(20.dp))
-                        .border(1.dp, if (isSelected) Color(0xFF555555) else Color(0xFF1A2028), RoundedCornerShape(20.dp))
-                ) {
+                Column(Modifier.fillMaxWidth()
+                    .background(if (isSelected) Color(0xFF20242A) else Surface, RoundedCornerShape(15.dp))
+                    .border(1.dp, if (isSelected) Color(0xFF59616B) else Color(0xFF20252C), RoundedCornerShape(15.dp))) {
                     Row(Modifier.fillMaxWidth().clickable {
                         onSelect(profile.id)
-                        expandedProfile = if (isExpanded) null else profile.id
-                    }.padding(start = 16.dp, top = 16.dp, bottom = 15.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(40.dp).background(if (isSelected) Color(0xFF3A3A3A) else Surface2, CircleShape), contentAlignment = Alignment.Center) {
-                            Text(protocolGlyph(profile.protocol), color = if (isSelected) Accent else Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        if (proMode) expandedProfile = if (isExpanded) null else profile.id
+                    }.padding(horizontal = 12.dp, vertical = if (proMode) 12.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(if (proMode) 38.dp else 34.dp).background(Color(0xFF1A1E24), RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+                            Text(protocolGlyph(profile.protocol), color = if (isSelected) White else Muted, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                         }
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(11.dp))
                         Column(Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                Text(profile.name, color = White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (isSelected) Text("ВЫБРАН", color = Accent, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = .7.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text(profile.name, color = White, fontWeight = FontWeight.SemiBold, fontSize = if (proMode) 14.sp else 13.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (isSelected) Text("●", color = White, fontSize = 8.sp)
                             }
-                            Spacer(Modifier.height(4.dp))
-                            Text("${details.protocol}  ·  ${details.transport}  ·  ${details.security}", color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Spacer(Modifier.height(3.dp))
-                            Text(details.endpoint, color = Color(0xFFADB6C0), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            pingResults[profile.id]?.let { result ->
-                                Text(
-                                    if (result.success && result.delayMs != null) "● ${result.delayMs} мс"
-                                    else "● Нет ответа",
-                                    color = if (result.success) Accent else Color(0xFFBDBDBD),
-                                    fontSize = 10.sp, fontWeight = FontWeight.SemiBold
-                                )
+                            Text(if (proMode) "${details.protocol} · ${details.transport} · ${details.security}" else details.protocol,
+                                color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (proMode) Text(details.endpoint, color = Muted, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Spacer(Modifier.width(7.dp))
+                        val ping = pingResults[profile.id]
+                        if (ping != null) {
+                            Text(
+                                when {
+                                    ping.success && ping.delayMs != null -> "${ping.delayMs} ms"
+                                    ping.error == "Проверка…" -> "…"
+                                    else -> "N/A"
+                                },
+                                color = if (ping.success) White else Muted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        if (proMode) {
+                            Text(if (isExpanded) "⌃" else "⌄", color = Muted, fontSize = 17.sp,
+                                modifier = Modifier.clickable { expandedProfile = if (isExpanded) null else profile.id }.padding(horizontal = 5.dp))
+                        }
+                        Box {
+                            IconAction("⋮", "Действия сервера", onClick = { menuTarget = profile })
+                            DropdownMenu(expanded = menuTarget?.id == profile.id, onDismissRequest = { menuTarget = null }) {
+                                DropdownMenuItem(text = { Text("Удалить") }, onClick = { deleteTarget = profile; menuTarget = null })
+                                DropdownMenuItem(text = { Text("Показать конфиг") }, onClick = { configTarget = profile; menuTarget = null })
+                                DropdownMenuItem(text = { Text("Пинг") }, onClick = { onPingProfile(profile); menuTarget = null })
+                                DropdownMenuItem(text = { Text("Проверить подключение") }, onClick = { onConnectProfile(profile); menuTarget = null })
+                                DropdownMenuItem(text = { Text("Скопировать URL") }, onClick = {
+                                    val clip = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    clip.setPrimaryClip(ClipData.newPlainText("Helium server URL", profile.raw))
+                                    menuTarget = null
+                                })
+                                DropdownMenuItem(text = { Text("Показать QR-код") }, onClick = { qrTarget = profile; menuTarget = null })
                             }
                         }
-                        Text(if (isExpanded) "⌃" else "⌄", color = Muted, fontSize = 20.sp, modifier = Modifier.padding(horizontal = 5.dp))
-                        IconAction("×", "Удалить профиль", onClick = { deleteTarget = profile })
                     }
-                    if (isExpanded) {
-                        HorizontalDivider(color = Color(0xFF29323C), modifier = Modifier.padding(horizontal = 16.dp))
-                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (proMode && isExpanded) {
+                        HorizontalDivider(color = Color(0xFF2A3038))
+                        Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                                 InfoChip("ПРОТОКОЛ", details.protocol, Modifier.weight(1f))
                                 InfoChip("ТРАНСПОРТ", details.transport, Modifier.weight(1f))
                                 InfoChip("ЗАЩИТА", details.security, Modifier.weight(1f))
                             }
-                            DetailLine("Адрес сервера", details.endpoint)
+                            DetailLine("Адрес", details.endpoint)
                             DetailLine("Шифрование", details.encryption)
                             DetailLine("TLS / Reality", details.tlsDetails)
                             DetailLine("Flow", details.flow)
                             DetailLine("SNI", details.serverName)
                             DetailLine("Fingerprint", details.fingerprint)
-                            DetailLine("DNS из JSON", dnsSummary(profile.engineConfig))
-                            DetailLine("Дополнительно", details.extra)
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedButton(onClick = { onTestProfile(profile) }, modifier = Modifier.weight(1f)) {
-                                    Text("Проверить сервер", color = Accent, fontSize = 11.sp)
-                                }
-                                OutlinedButton(onClick = { deleteTarget = profile }, modifier = Modifier.weight(1f)) {
-                                    Text("Удалить", color = Color(0xFFBDBDBD), fontSize = 11.sp)
-                                }
-                            }
-                            Text("Нажмите на карточку, чтобы свернуть", color = Muted, fontSize = 10.sp)
+                            DetailLine("DNS", dnsSummary(profile.engineConfig))
                         }
                     }
                 }
@@ -1021,29 +1114,55 @@ private fun ProfilesScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("Пока нет конфигураций", color = White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(6.dp))
-                        Text("Добавьте ссылку или подписку 3x-ui", color = Muted, fontSize = 12.sp)
+                        Text("Добавьте ссылку или подписку", color = Muted, fontSize = 12.sp)
                     }
                 }
             }
+            if (displayedProfiles.isEmpty() && profiles.isNotEmpty()) item {
+                Text("По выбранным фильтрам серверов нет", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(18.dp))
+            }
         }
     }
+    configTarget?.let { target ->
+        AlertDialog(onDismissRequest = { configTarget = null }, containerColor = Surface,
+            title = { Text("Конфигурация", color = White) },
+            text = { Text(target.engineConfig?.takeIf { it.isNotBlank() } ?: target.raw, color = Muted, fontSize = 10.sp,
+                modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = {
+                val clip = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clip.setPrimaryClip(ClipData.newPlainText("Helium config", target.engineConfig?.takeIf { it.isNotBlank() } ?: target.raw))
+                configTarget = null
+            }) { Text("Копировать", color = White) } },
+            dismissButton = { TextButton(onClick = { configTarget = null }) { Text("Закрыть", color = Muted) } })
+    }
+    qrTarget?.let { target ->
+        AlertDialog(onDismissRequest = { qrTarget = null }, containerColor = Surface,
+            title = { Text("Поделиться сервером", color = White) },
+            text = { Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val qr = remember(target.id) { createQrBitmap(target.raw) }
+                if (qr != null) Image(bitmap = qr.asImageBitmap(), contentDescription = "QR-код конфигурации", modifier = Modifier.size(220.dp).background(Color.White).padding(8.dp))
+                else Text("Не удалось сформировать QR-код", color = Muted)
+                Text(target.name, color = White, fontSize = 12.sp)
+            } },
+            confirmButton = { TextButton(onClick = {
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, target.raw)
+                context.startActivity(Intent.createChooser(send, "Поделиться конфигурацией"))
+            }) { Text("Поделиться", color = White) } },
+            dismissButton = { TextButton(onClick = { qrTarget = null }) { Text("Закрыть", color = Muted) } })
+    }
     deleteTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteTarget = null }, containerColor = Surface,
+        AlertDialog(onDismissRequest = { deleteTarget = null }, containerColor = Surface,
             title = { Text("Удалить конфигурацию?", color = White) },
             text = { Text("Конфигурация «${target.name}» будет удалена из списка. Это действие нельзя отменить.", color = Muted) },
-            confirmButton = { TextButton(onClick = { onDelete(target.id); deleteTarget = null }) { Text("Удалить", color = Color(0xFFBDBDBD)) } },
-            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Отмена", color = Muted) } }
-        )
+            confirmButton = { TextButton(onClick = { onDelete(target.id); deleteTarget = null }) { Text("Удалить", color = White) } },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Отмена", color = Muted) } })
     }
     deleteSubTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deleteSubTarget = null }, containerColor = Surface,
+        AlertDialog(onDismissRequest = { deleteSubTarget = null }, containerColor = Surface,
             title = { Text("Удалить подписку?", color = White) },
             text = { Text("Подписка «${target.name}» и все ${profiles.count { it.sourceId == target.id }} связанных конфигураций будут удалены.", color = Muted) },
-            confirmButton = { TextButton(onClick = { onDeleteSubscription(target); deleteSubTarget = null }) { Text("Удалить всё", color = Color(0xFFBDBDBD)) } },
-            dismissButton = { TextButton(onClick = { deleteSubTarget = null }) { Text("Отмена", color = Muted) } }
-        )
+            confirmButton = { TextButton(onClick = { onDeleteSubscription(target); deleteSubTarget = null }) { Text("Удалить всё", color = White) } },
+            dismissButton = { TextButton(onClick = { deleteSubTarget = null }) { Text("Отмена", color = Muted) } })
     }
 }
 
@@ -1256,23 +1375,152 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
     return if (port != null) "$host:$port" else host
 }
 
-@Composable private fun SettingsScreen() {
-    Column(Modifier.fillMaxSize().padding(20.dp)) {
-        Text("Настройки", color = White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(20.dp))
-        SettingsRow("Тема интерфейса", "Тёмная · по умолчанию")
-        SettingsRow("VPN-движок", "sing-box · интеграция следующим этапом")
-        SettingsRow("Версия", "Helium 0.8.6 · Expanded status")
-        SettingsRow("MTProto", "Профили прокси; не системный VPN")
+@Composable private fun SubscriptionBanner(value: String) {
+    var bitmap by remember(value) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(value) {
+        bitmap = withContext(Dispatchers.IO) {
+            runCatching {
+                val clean = value.trim().removeSurrounding("\"")
+                val bytes = when {
+                    clean.startsWith("data:image/", true) -> {
+                        val encoded = clean.substringAfter("base64,", clean.removePrefix("base64:"))
+                        require(encoded.isNotBlank())
+                        Base64.decode(encoded, Base64.DEFAULT)
+                    }
+                    clean.startsWith("https://", true) || clean.startsWith("http://", true) -> {
+                        val parsed = URL(clean)
+                        val connection = (parsed.openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 8000; readTimeout = 8000; instanceFollowRedirects = true
+                            setRequestProperty("User-Agent", "Helium-Android/0.9")
+                        }
+                        try {
+                            require(connection.responseCode in 200..299)
+                            require(connection.contentLengthLong <= 2L * 1024L * 1024L || connection.contentLengthLong < 0)
+                            connection.inputStream.use { input ->
+                                val out = java.io.ByteArrayOutputStream()
+                                val buffer = ByteArray(8192)
+                                var total = 0
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    require(total <= 2 * 1024 * 1024) { "Баннер слишком большой" }
+                                    out.write(buffer, 0, count)
+                                }
+                                out.toByteArray()
+                            }
+                        } finally { connection.disconnect() }
+                    }
+                    else -> {
+                        val encoded = clean.substringAfter("base64,", clean).replace(Regex("\\s"), "")
+                        require(encoded.length in 32..(3 * 1024 * 1024))
+                        runCatching { Base64.decode(encoded, Base64.DEFAULT) }
+                            .recoverCatching { Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP) }.getOrThrow()
+                    }
+                }
+                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    ?: throw IllegalArgumentException("Неизвестный формат баннера")
+            }.getOrNull()
+        }
+    }
+    bitmap?.let { image ->
+        Image(bitmap = image.asImageBitmap(), contentDescription = "Баннер подписки",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(12.dp)))
     }
 }
+
+@Composable private fun SettingsScreen(
+    proMode: Boolean,
+    onProModeChange: (Boolean) -> Unit,
+    subscriptionCount: Int
+) {
+    val context = LocalContext.current
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
+        Text("Настройки", color = White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+        Text("Управление Helium и системным VPN", color = Muted, fontSize = 12.sp)
+        Spacer(Modifier.height(20.dp))
+        SettingsSection("ИНТЕРФЕЙС") {
+            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Режим Pro", color = White, fontWeight = FontWeight.Medium)
+                    Text(if (proMode) "Расширенные показатели и инструменты" else "Минималистичный интерфейс", color = Muted, fontSize = 11.sp)
+                }
+                Switch(checked = proMode, onCheckedChange = onProModeChange)
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        SettingsSection("VPN И БЕЗОПАСНОСТЬ") {
+            SettingsAction("Системные настройки VPN", "Всегда включённый VPN и блокировка без VPN", "Открыть") {
+                runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }
+            SettingsAction("Разрешения уведомлений", "Статус подключения и управление из уведомления", "Настроить") {
+                val intent = if (Build.VERSION.SDK_INT >= 26) Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    else Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}"))
+                runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }
+            SettingsAction("Информация о приложении", "Разрешения, батарея и фоновые ограничения", "Открыть") {
+                runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${context.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        SettingsSection("ПОДПИСКИ") {
+            SettingsRow("Подключено подписок", subscriptionCount.toString())
+            SettingsRow("Метаданные", "Трафик, срок действия, баннеры, объявления, ссылки и интервал обновления")
+            SettingsRow("Обновление", "Вручную из вкладки Профили")
+        }
+        Spacer(Modifier.height(18.dp))
+        SettingsSection("О HELIUM") {
+            SettingsRow("VPN-движок", "Xray / libXray")
+            SettingsRow("Протоколы", "VLESS · VMess · Trojan · Shadowsocks · Hysteria2 · TUIC · WireGuard")
+            SettingsRow("MTProto", "Прокси-режим; не системный VPN-туннель")
+            SettingsRow("Версия", "Helium 0.9.3")
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().background(Surface, RoundedCornerShape(18.dp)).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(title, color = Muted, fontSize = 9.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
+        content()
+    }
+}
+
 @Composable private fun SettingsRow(title: String, value: String) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 13.dp)) {
-        Text(title, color = White, fontWeight = FontWeight.Medium)
-        Text(value, color = Muted, fontSize = 11.sp)
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            title,
+            color = White,
+            fontWeight = FontWeight.Medium,
+            fontSize = 12.sp,
+            modifier = Modifier.weight(0.38f)
+        )
+        Text(
+            value,
+            color = Muted,
+            fontSize = 10.sp,
+            modifier = Modifier.weight(0.62f),
+            textAlign = TextAlign.End
+        )
     }
     HorizontalDivider(color = Surface2)
 }
+
+@Composable private fun SettingsAction(title: String, subtitle: String, action: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = White, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+            Text(subtitle, color = Muted, fontSize = 10.sp)
+        }
+        Text(action, color = White, fontSize = 11.sp)
+    }
+    HorizontalDivider(color = Surface2)
+}
+
 
 @Composable private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
@@ -1394,8 +1642,26 @@ private fun downloadSubscription(address: String): SubscriptionResponse {
         val info = connection.getHeaderField("subscription-userinfo").orEmpty()
         fun infoValue(key: String): Long? = Regex("(?:^|[;\\s])${key}=(\\d+)", RegexOption.IGNORE_CASE)
             .find(info)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        fun decodeMetadataHeader(raw: String?): String? {
+            val value = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+            val candidates = listOf(value, value.removePrefix("base64:").trim())
+            for (candidate in candidates) {
+                if (candidate.startsWith("http://", true) || candidate.startsWith("https://", true) ||
+                    candidate.startsWith("data:image/", true)) return candidate
+                val compact = candidate.replace(Regex("\\s"), "")
+                val decoded = runCatching { String(Base64.decode(compact, Base64.DEFAULT), Charsets.UTF_8).trim() }
+                    .recoverCatching { String(Base64.decode(compact, Base64.URL_SAFE or Base64.NO_WRAP), Charsets.UTF_8).trim() }
+                    .getOrNull()
+                val explicitlyEncoded = value.startsWith("base64:", true)
+                val looksBase64 = compact.length >= 16 && compact.matches(Regex("[A-Za-z0-9_+/=-]+"))
+                if (!decoded.isNullOrBlank() && decoded.none { it.isISOControl() } &&
+                    (explicitlyEncoded || looksBase64 || decoded.startsWith("http://", true) ||
+                        decoded.startsWith("https://", true) || decoded.startsWith("data:image/", true))) return decoded
+            }
+            return value
+        }
         fun header(vararg names: String): String? = names.firstNotNullOfOrNull { name ->
-            connection.getHeaderField(name)?.trim()?.takeIf { it.isNotBlank() }
+            decodeMetadataHeader(connection.getHeaderField(name))
         }
         return SubscriptionResponse(
             body = body,
@@ -1404,10 +1670,42 @@ private fun downloadSubscription(address: String): SubscriptionResponse {
             totalBytes = infoValue("total"),
             expireAt = infoValue("expire"),
             webPageUrl = header("profile-web-page-url", "profile-web-page", "web-page-url"),
-            supportUrl = header("support-url", "profile-support-url")
+            supportUrl = header("support-url", "profile-support-url"),
+            bannerUrl = decodeBannerHeader(connection.getHeaderField("profile-banner")
+                ?: connection.getHeaderField("profile-banner-url") ?: connection.getHeaderField("subscription-banner")
+                ?: connection.getHeaderField("subscription-banner-url") ?: connection.getHeaderField("banner-url"), address),
+            announcement = header("profile-announcement", "subscription-announcement", "announce", "announcement"),
+            profileTitle = header("profile-title", "subscription-title", "profile-name", "subscription-name", "x-profile-title"),
+            updateInterval = header("profile-update-interval", "update-interval")?.toLongOrNull()
         )
     } finally { connection.disconnect() }
 }
+
+private fun decodeBannerHeader(raw: String?, subscriptionUrl: String): String? {
+    val value = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    if (value.startsWith("http://", true) || value.startsWith("https://", true) || value.startsWith("data:image/", true)) return value
+    val encoded = value.substringAfter("base64,", value.removePrefix("base64:")).replace(Regex("\\s"), "")
+    val bytes = runCatching { Base64.decode(encoded, Base64.DEFAULT) }
+        .recoverCatching { Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP) }.getOrNull()
+    if (bytes != null && bytes.size > 8) {
+        val mime = when {
+            bytes.size >= 8 && bytes.sliceArray(0..7).contentEquals(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)) -> "image/png"
+            bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte() -> "image/jpeg"
+            bytes.size >= 6 && String(bytes, 0, 6, Charsets.US_ASCII).startsWith("GIF8") -> "image/gif"
+            bytes.size >= 12 && String(bytes, 0, 4, Charsets.US_ASCII) == "RIFF" && String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP" -> "image/webp"
+            else -> null
+        }
+        if (mime != null) return "data:$mime;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+    }
+    return runCatching { URL(URL(subscriptionUrl), value).toString() }.getOrDefault(value)
+}
+
+private fun createQrBitmap(value: String): android.graphics.Bitmap? = runCatching {
+    val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(value, com.google.zxing.BarcodeFormat.QR_CODE, 640, 640)
+    android.graphics.Bitmap.createBitmap(640, 640, android.graphics.Bitmap.Config.ARGB_8888).also { bitmap ->
+        for (x in 0 until 640) for (y in 0 until 640) bitmap.setPixel(x, y, if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+    }
+}.getOrNull()
 
 private fun formatBytes(value: Long): String {
     if (value < 0L) return "—"
