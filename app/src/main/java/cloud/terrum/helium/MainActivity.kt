@@ -52,7 +52,7 @@ import java.util.UUID
 private val Bg = Color(0xFF090B0E)
 private val Surface = Color(0xFF12161C)
 private val Surface2 = Color(0xFF1A2028)
-private val Accent = Color(0xFF8DE0BD)
+private val Accent = Color(0xFFF2F2F2)
 private val Muted = Color(0xFF89939F)
 private val White = Color(0xFFF2F5F7)
 
@@ -166,7 +166,7 @@ private class ProfileStore(context: Context) {
 @Composable
 private fun HeliumTheme(content: @Composable () -> Unit) {
     val scheme = darkColorScheme(
-        primary = Accent, onPrimary = Color(0xFF062016), secondary = Accent,
+        primary = Accent, onPrimary = Color(0xFF111111), secondary = Accent,
         background = Bg, onBackground = White, surface = Surface, onSurface = White,
         surfaceVariant = Surface2, onSurfaceVariant = Muted
     )
@@ -184,6 +184,7 @@ fun HeliumApp(context: Context) {
     }
     var subscriptions by remember { mutableStateOf(store.loadSubscriptions()) }
     var selectedTab by remember { mutableStateOf(0) }
+    var proMode by remember { mutableStateOf(context.getSharedPreferences("helium_store", Context.MODE_PRIVATE).getBoolean("pro_mode", false)) }
     var selectedProfile by remember {
         mutableStateOf(store.loadSelectedProfileId()?.takeIf { saved -> profiles.any { it.id == saved } }
             ?: profiles.firstOrNull()?.id)
@@ -304,12 +305,25 @@ fun HeliumApp(context: Context) {
                 Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text("HELIUM", fontSize = 22.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp, color = White)
-                    Text("PRIVATE NETWORK", fontSize = 9.sp, letterSpacing = 2.sp, color = Muted)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.size(40.dp).background(Color(0xFF171717), RoundedCornerShape(11.dp)).border(1.dp, Color(0xFF555555), RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("²", color = White, fontSize = 8.sp, lineHeight = 8.sp, modifier = Modifier.align(Alignment.Start))
+                            Text("He", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold, lineHeight = 19.sp)
+                        }
+                    }
+                    Column {
+                        Text("HELIUM", fontSize = 22.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp, color = White)
+                        Text("PRIVATE NETWORK", fontSize = 9.sp, letterSpacing = 2.sp, color = Muted)
+                    }
                 }
-                Box(Modifier.size(38.dp).border(1.dp, Color(0xFF303943), CircleShape), contentAlignment = Alignment.Center) {
-                    Text("H", color = Accent, fontWeight = FontWeight.Bold)
+                Row(Modifier.background(Surface, RoundedCornerShape(22.dp)).padding(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf(false to "MIN", true to "PRO").forEach { (isPro, label) ->
+                        TextButton(onClick = { proMode = isPro; context.getSharedPreferences("helium_store", Context.MODE_PRIVATE).edit().putBoolean("pro_mode", isPro).apply() },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
+                            Text(label, color = if (proMode == isPro) White else Muted, fontSize = 10.sp, fontWeight = if (proMode == isPro) FontWeight.Bold else FontWeight.Normal)
+                        }
+                    }
                 }
             }
             Box(Modifier.weight(1f)) {
@@ -322,7 +336,7 @@ fun HeliumApp(context: Context) {
                         onSubscribe = { showSubscription = true },
                         notice = if (vpnMessage.isNotBlank()) vpnMessage else notice,
                         connectionState = vpnState, onConnect = { requestVpnConnection() }, onDisconnect = { stopVpnConnection() },
-                        pingText = homePingText, pingBusy = homePingBusy, fastestBusy = fastestBusy,
+                        pingText = homePingText, pingBusy = homePingBusy, fastestBusy = fastestBusy, proMode = proMode,
                         onPing = {
                             val p = profiles.firstOrNull { it.id == selectedProfile }
                             if (p == null) homePingText = "Сначала выберите сервер"
@@ -484,7 +498,7 @@ fun HeliumApp(context: Context) {
                         label = { Text(label, fontSize = 11.sp) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = Accent, selectedTextColor = Accent,
-                            indicatorColor = Color(0xFF1D302A), unselectedIconColor = Muted,
+                            indicatorColor = Color(0xFF303030), unselectedIconColor = Muted,
                             unselectedTextColor = Muted
                         )
                     )
@@ -574,7 +588,7 @@ fun HomeScreen(
     profile: Profile?, count: Int, subscriptionCount: Int,
     onChoose: () -> Unit, onImport: () -> Unit, onSubscribe: () -> Unit, notice: String,
     connectionState: String, onConnect: () -> Unit, onDisconnect: () -> Unit,
-    pingText: String, pingBusy: Boolean, fastestBusy: Boolean,
+    pingText: String, pingBusy: Boolean, fastestBusy: Boolean, proMode: Boolean,
     onPing: () -> Unit, onFastest: () -> Unit
 ) {
     val connected = connectionState == "CONNECTED"
@@ -587,7 +601,7 @@ fun HomeScreen(
         "ERROR" -> "Не удалось подключиться"
         else -> "Не подключено"
     }
-    val statusColor = if (connected) Color(0xFF39D99A) else if (connectionState == "ERROR") Color(0xFFFF8F8F) else Muted
+    val statusColor = if (connected) Color(0xFFE6E6E6) else if (connectionState == "ERROR") Color(0xFFB8B8B8) else Muted
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp),
@@ -599,31 +613,34 @@ fun HomeScreen(
             Modifier.fillMaxWidth()
                 .background(
                     androidx.compose.ui.graphics.Brush.verticalGradient(
-                        listOf(Color(0xFF172720), Color(0xFF121A1B), Color(0xFF11151B))
+                        listOf(Color(0xFF202020), Color(0xFF171717), Color(0xFF111111))
                     ),
                     RoundedCornerShape(30.dp)
                 )
-                .border(1.dp, Color(0xFF263B34), RoundedCornerShape(30.dp))
+                .border(1.dp, Color(0xFF3A3A3A), RoundedCornerShape(30.dp))
                 .padding(horizontal = 20.dp, vertical = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(188.dp)) {
                 Box(Modifier.size(176.dp).border(1.dp, Accent.copy(alpha = if (connected) .55f else .24f), CircleShape))
-                Box(Modifier.size(150.dp).border(1.dp, Color(0xFF3A5148), CircleShape))
+                Box(Modifier.size(150.dp).border(1.dp, Color(0xFF454545), CircleShape))
                 Box(
                     Modifier.size(118.dp)
-                        .background(if (connected) Color(0xFF183D30) else Color(0xFF1A2925), CircleShape)
-                        .border(1.5.dp, if (connected) Color(0xFF46DDA6) else Color(0xFF6DAF94), CircleShape)
+                        .background(if (connected) Color(0xFF303030) else Color(0xFF242424), CircleShape)
+                        .border(1.5.dp, if (connected) Color(0xFFE5E5E5) else Color(0xFF777777), CircleShape)
                         .clickable(enabled = !busy && profile != null, onClick = action),
                     contentAlignment = Alignment.Center
                 ) {
-                    PowerGlyph(color = if (connected) Color(0xFF66E6B5) else Accent)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("²", color = Color(0xFFBDBDBD), fontSize = 10.sp, lineHeight = 10.sp, modifier = Modifier.align(Alignment.Start))
+                        Text("He", color = if (connected) Color.White else Accent, fontSize = 37.sp, fontWeight = FontWeight.Bold, lineHeight = 40.sp, letterSpacing = (-2).sp)
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.size(8.dp).background(statusColor, CircleShape))
-                Text(statusText, color = if (connected) Color(0xFF59DDA8) else White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(statusText, color = if (connected) Color(0xFFEAEAEA) else White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(7.dp))
             Text(
@@ -637,7 +654,7 @@ fun HomeScreen(
             )
             Spacer(Modifier.height(16.dp))
             Row(
-                Modifier.fillMaxWidth().background(Color(0xFF1B242B), RoundedCornerShape(16.dp))
+                Modifier.fillMaxWidth().background(Color(0xFF202020), RoundedCornerShape(16.dp))
                     .clickable(onClick = onChoose).padding(horizontal = 14.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -657,8 +674,8 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxWidth().height(52.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (connected) Color(0xFF38272C) else Color(0xFF1C2A31),
-                    contentColor = if (connected) Color(0xFFFFA0A0) else Accent,
+                    containerColor = if (connected) Color(0xFF303030) else Color(0xFF292929),
+                    contentColor = if (connected) Color(0xFFBDBDBD) else Accent,
                     disabledContainerColor = Color(0xFF20252B),
                     disabledContentColor = Muted
                 )
@@ -675,16 +692,17 @@ fun HomeScreen(
             }
             if (connectionState == "ERROR" && notice.isNotBlank()) {
                 Spacer(Modifier.height(12.dp))
-                Text(notice, color = Color(0xFFFFA0A0), fontSize = 10.sp, lineHeight = 14.sp,
+                Text(notice, color = Color(0xFFBDBDBD), fontSize = 10.sp, lineHeight = 14.sp,
                     modifier = Modifier.fillMaxWidth(), maxLines = 6, overflow = TextOverflow.Ellipsis)
             }
+            if (proMode) {
             Spacer(Modifier.height(16.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("ЗАДЕРЖКА", color = Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         if (pingBusy || fastestBusy) PingPulse()
-                        Text(pingText, color = if (pingText.startsWith("Ошибка") || pingText.startsWith("Сервер недоступен")) Color(0xFFFFA0A0) else White,
+                        Text(pingText, color = if (pingText.startsWith("Ошибка") || pingText.startsWith("Сервер недоступен")) Color(0xFFBDBDBD) else White,
                             fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -695,26 +713,23 @@ fun HomeScreen(
             OutlinedButton(onClick = onFastest, enabled = !fastestBusy && !pingBusy && count > 0 && !busy && !connected,
                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent)) {
-                Text(if (fastestBusy) "ПОИСК САМОГО БЫСТРОГО…" else "⚡  ПОДКЛЮЧИТЬ САМЫЙ БЫСТРЫЙ", fontSize = 11.sp, letterSpacing = .5.sp)
+                Text(if (fastestBusy) "ПОИСК САМОГО БЫСТРОГО…" else "ВЫБРАТЬ САМЫЙ БЫСТРЫЙ", fontSize = 11.sp, letterSpacing = .5.sp)
+            }
             }
         }
 
+        if (proMode) {
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(
-                Modifier.weight(1f).background(Surface, RoundedCornerShape(18.dp)).padding(15.dp)
-            ) {
+            Column(Modifier.weight(1f).background(Surface, RoundedCornerShape(18.dp)).padding(15.dp)) {
                 Text("СЕРВЕРЫ", color = Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
-                Spacer(Modifier.height(5.dp))
-                Text(count.toString(), color = White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(5.dp)); Text(count.toString(), color = White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
             }
-            Column(
-                Modifier.weight(1f).background(Surface, RoundedCornerShape(18.dp)).padding(15.dp)
-            ) {
+            Column(Modifier.weight(1f).background(Surface, RoundedCornerShape(18.dp)).padding(15.dp)) {
                 Text("ПОДПИСКИ", color = Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
-                Spacer(Modifier.height(5.dp))
-                Text(subscriptionCount.toString(), color = White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(5.dp)); Text(subscriptionCount.toString(), color = White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
             }
+        }
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -781,6 +796,7 @@ private fun ProfilesScreen(
     var deleteTarget by remember { mutableStateOf<Profile?>(null) }
     var deleteSubTarget by remember { mutableStateOf<Subscription?>(null) }
     var expandedProfile by remember { mutableStateOf<String?>(null) }
+    var filtersExpanded by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
     var protocolFilter by remember { mutableStateOf("Все") }
     var transportFilter by remember { mutableStateOf("Все") }
@@ -831,21 +847,25 @@ private fun ProfilesScreen(
             OutlinedButton(onClick = onSubscribe, shape = RoundedCornerShape(24.dp)) { Text("Подписка", fontSize = 11.sp) }
         }
         Spacer(Modifier.height(9.dp))
+        val activeFilters = listOf(protocolFilter != "Все", transportFilter != "Все", availabilityFilter != "Все", searchText.isNotBlank()).count { it }
+        var sortMenu by remember { mutableStateOf(false) }
+        Row(Modifier.fillMaxWidth().background(Surface, RoundedCornerShape(14.dp)).clickable { filtersExpanded = !filtersExpanded }.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("ФИЛЬТРЫ И СОРТИРОВКА", color = White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .8.sp, modifier = Modifier.weight(1f))
+            if (activeFilters > 0) Text("$activeFilters активн.  ·  ", color = Muted, fontSize = 10.sp)
+            Text(if (filtersExpanded) "СВЕРНУТЬ  −" else "РАЗВЕРНУТЬ  +", color = White, fontSize = 9.sp, fontWeight = FontWeight.Medium)
+        }
+        if (filtersExpanded) {
+        Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            OutlinedButton(onClick = onPingAll, enabled = !pingAllBusy && profiles.isNotEmpty(),
-                modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
+            OutlinedButton(onClick = onPingAll, enabled = !pingAllBusy && profiles.isNotEmpty(), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
                 if (pingAllBusy) { PingPulse(); Spacer(Modifier.width(7.dp)) }
-                Text(if (pingAllBusy) "ПРОВЕРЯЕМ…" else "↗ ПИНГ ВСЕХ", color = Accent, fontSize = 10.sp)
+                Text(if (pingAllBusy) "ПРОВЕРЯЕМ…" else "ПИНГ ВСЕХ", color = Accent, fontSize = 10.sp)
             }
-            var sortMenu by remember { mutableStateOf(false) }
             Box {
-                TextButton(onClick = { sortMenu = true }) {
-                    Text("СОРТИРОВКА  ▾", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                }
+                TextButton(onClick = { sortMenu = true }) { Text("СОРТИРОВКА  ▾", color = Accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold) }
                 DropdownMenu(expanded = sortMenu, onDismissRequest = { sortMenu = false }) {
-                    listOf("latency" to "По задержке", "name" to "По имени", "protocol" to "По протоколу", "address" to "По адресу", "original" to "Исходный порядок").forEach { (key, label) ->
-                        DropdownMenuItem(text = { Text(label) }, onClick = { onSortChange(key); sortMenu = false })
-                    }
+                    listOf("latency" to "По задержке", "name" to "По имени", "protocol" to "По протоколу", "address" to "По адресу", "original" to "Исходный порядок").forEach { (key, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { onSortChange(key); sortMenu = false }) }
                 }
             }
         }
@@ -890,6 +910,7 @@ private fun ProfilesScreen(
                 Text("Сбросить фильтры", color = Accent, fontSize = 10.sp)
             }
         }
+        }
         Spacer(Modifier.height(6.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
             if (subscriptions.isNotEmpty()) {
@@ -897,7 +918,7 @@ private fun ProfilesScreen(
                 items(subscriptions, key = { "sub-${it.id}" }) { sub ->
                     Row(Modifier.fillMaxWidth().background(Surface, RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 15.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(38.dp).background(Color(0xFF1D302A), CircleShape), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(38.dp).background(Color(0xFF303030), CircleShape), contentAlignment = Alignment.Center) {
                             Text("↻", color = Accent, fontSize = 20.sp)
                         }
                         Spacer(Modifier.width(12.dp))
@@ -934,14 +955,14 @@ private fun ProfilesScreen(
                 val isExpanded = expandedProfile == profile.id
                 Column(
                     Modifier.fillMaxWidth()
-                        .background(if (isSelected) Color(0xFF172820) else Surface, RoundedCornerShape(20.dp))
-                        .border(1.dp, if (isSelected) Color(0xFF456657) else Color(0xFF1A2028), RoundedCornerShape(20.dp))
+                        .background(if (isSelected) Color(0xFF292929) else Surface, RoundedCornerShape(20.dp))
+                        .border(1.dp, if (isSelected) Color(0xFF555555) else Color(0xFF1A2028), RoundedCornerShape(20.dp))
                 ) {
                     Row(Modifier.fillMaxWidth().clickable {
                         onSelect(profile.id)
                         expandedProfile = if (isExpanded) null else profile.id
                     }.padding(start = 16.dp, top = 16.dp, bottom = 15.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(40.dp).background(if (isSelected) Color(0xFF254638) else Surface2, CircleShape), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(40.dp).background(if (isSelected) Color(0xFF3A3A3A) else Surface2, CircleShape), contentAlignment = Alignment.Center) {
                             Text(protocolGlyph(profile.protocol), color = if (isSelected) Accent else Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
                         Spacer(Modifier.width(12.dp))
@@ -958,7 +979,7 @@ private fun ProfilesScreen(
                                 Text(
                                     if (result.success && result.delayMs != null) "● ${result.delayMs} мс"
                                     else "● Нет ответа",
-                                    color = if (result.success) Accent else Color(0xFFFF9999),
+                                    color = if (result.success) Accent else Color(0xFFBDBDBD),
                                     fontSize = 10.sp, fontWeight = FontWeight.SemiBold
                                 )
                             }
@@ -987,7 +1008,7 @@ private fun ProfilesScreen(
                                     Text("Проверить сервер", color = Accent, fontSize = 11.sp)
                                 }
                                 OutlinedButton(onClick = { deleteTarget = profile }, modifier = Modifier.weight(1f)) {
-                                    Text("Удалить", color = Color(0xFFFF9B9B), fontSize = 11.sp)
+                                    Text("Удалить", color = Color(0xFFBDBDBD), fontSize = 11.sp)
                                 }
                             }
                             Text("Нажмите на карточку, чтобы свернуть", color = Muted, fontSize = 10.sp)
@@ -1011,7 +1032,7 @@ private fun ProfilesScreen(
             onDismissRequest = { deleteTarget = null }, containerColor = Surface,
             title = { Text("Удалить конфигурацию?", color = White) },
             text = { Text("Конфигурация «${target.name}» будет удалена из списка. Это действие нельзя отменить.", color = Muted) },
-            confirmButton = { TextButton(onClick = { onDelete(target.id); deleteTarget = null }) { Text("Удалить", color = Color(0xFFFF8A80)) } },
+            confirmButton = { TextButton(onClick = { onDelete(target.id); deleteTarget = null }) { Text("Удалить", color = Color(0xFFBDBDBD)) } },
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Отмена", color = Muted) } }
         )
     }
@@ -1020,7 +1041,7 @@ private fun ProfilesScreen(
             onDismissRequest = { deleteSubTarget = null }, containerColor = Surface,
             title = { Text("Удалить подписку?", color = White) },
             text = { Text("Подписка «${target.name}» и все ${profiles.count { it.sourceId == target.id }} связанных конфигураций будут удалены.", color = Muted) },
-            confirmButton = { TextButton(onClick = { onDeleteSubscription(target); deleteSubTarget = null }) { Text("Удалить всё", color = Color(0xFFFF8A80)) } },
+            confirmButton = { TextButton(onClick = { onDeleteSubscription(target); deleteSubTarget = null }) { Text("Удалить всё", color = Color(0xFFBDBDBD)) } },
             dismissButton = { TextButton(onClick = { deleteSubTarget = null }) { Text("Отмена", color = Muted) } }
         )
     }
@@ -1321,7 +1342,7 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
                 }
                 if (!error.isNullOrBlank()) {
                     Spacer(Modifier.height(12.dp))
-                    Text(error, color = Color(0xFFFF8A80), fontSize = 12.sp)
+                    Text(error, color = Color(0xFFBDBDBD), fontSize = 12.sp)
                 }
             }
         },
