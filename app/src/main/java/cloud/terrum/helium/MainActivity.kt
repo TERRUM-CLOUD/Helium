@@ -1,0 +1,1481 @@
+package cloud.terrum.helium
+
+import android.content.Context
+import android.content.Intent
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.Manifest
+import android.os.Build
+import android.net.VpnService
+import android.os.Bundle
+import android.util.Base64
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+
+private val Bg = Color(0xFF090B0E)
+private val Surface = Color(0xFF12161C)
+private val Surface2 = Color(0xFF1A2028)
+private val Accent = Color(0xFF8DE0BD)
+private val Muted = Color(0xFF89939F)
+private val White = Color(0xFFF2F5F7)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent { HeliumTheme { HeliumApp(this) } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra("open_profiles", false)) {
+            sendBroadcast(Intent(ACTION_OPEN_PROFILES).setPackage(packageName))
+        }
+    }
+
+    companion object {
+        const val ACTION_OPEN_PROFILES = "cloud.terrum.helium.action.OPEN_PROFILES"
+    }
+}
+
+data class Profile(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val address: String,
+    val protocol: String,
+    val raw: String,
+    val sourceId: String? = null,
+    val isSubscription: Boolean = false,
+    val engineConfig: String? = null
+)
+
+data class Subscription(
+    val id: String,
+    val name: String,
+    val url: String,
+    val updatedAt: Long = 0L,
+    val uploadBytes: Long? = null,
+    val downloadBytes: Long? = null,
+    val totalBytes: Long? = null,
+    val expireAt: Long? = null,
+    val webPageUrl: String? = null,
+    val supportUrl: String? = null
+)
+
+data class SubscriptionResponse(
+    val body: String,
+    val uploadBytes: Long?,
+    val downloadBytes: Long?,
+    val totalBytes: Long?,
+    val expireAt: Long?,
+    val webPageUrl: String?,
+    val supportUrl: String?
+) {
+    fun metadata(id: String, name: String, url: String, updatedAt: Long = System.currentTimeMillis()) =
+        Subscription(id, name, url, updatedAt, uploadBytes, downloadBytes, totalBytes, expireAt, webPageUrl, supportUrl)
+}
+
+private class ProfileStore(context: Context) {
+    private val prefs = context.getSharedPreferences("helium_store", Context.MODE_PRIVATE)
+    fun loadProfiles(): List<Profile> = runCatching {
+        val array = org.json.JSONArray(prefs.getString("profiles", "[]"))
+        (0 until array.length()).map { i ->
+            val o = array.getJSONObject(i)
+            Profile(o.getString("id"), o.getString("name"), o.getString("address"),
+                o.getString("protocol"), o.getString("raw"),
+                o.optString("sourceId").ifBlank { null }, o.optBoolean("isSubscription"),
+                o.optString("engineConfig").takeIf { it.isNotBlank() })
+        }
+    }.getOrDefault(emptyList())
+    fun saveSelectedProfileId(id: String?) {
+        prefs.edit().putString("selected_profile_id", id).apply()
+    }
+    fun loadSelectedProfileId(): String? = prefs.getString("selected_profile_id", null)
+    fun saveProfiles(items: List<Profile>) {
+        val array = org.json.JSONArray()
+        items.forEach { p ->
+            array.put(org.json.JSONObject().put("id", p.id).put("name", p.name)
+                .put("address", p.address).put("protocol", p.protocol).put("raw", p.raw)
+                .put("sourceId", p.sourceId ?: "").put("isSubscription", p.isSubscription)
+                .put("engineConfig", p.engineConfig ?: ""))
+        }
+        prefs.edit().putString("profiles", array.toString()).apply()
+    }
+    fun loadSubscriptions(): List<Subscription> = runCatching {
+        val a = org.json.JSONArray(prefs.getString("subscriptions", "[]"))
+        (0 until a.length()).map { i -> val o=a.getJSONObject(i)
+            Subscription(
+                o.getString("id"), o.getString("name"), o.getString("url"), o.optLong("updatedAt"),
+                o.optLong("uploadBytes").takeIf { o.has("uploadBytes") && !o.isNull("uploadBytes") },
+                o.optLong("downloadBytes").takeIf { o.has("downloadBytes") && !o.isNull("downloadBytes") },
+                o.optLong("totalBytes").takeIf { o.has("totalBytes") && !o.isNull("totalBytes") },
+                o.optLong("expireAt").takeIf { o.has("expireAt") && !o.isNull("expireAt") },
+                o.optString("webPageUrl").takeIf { it.isNotBlank() },
+                o.optString("supportUrl").takeIf { it.isNotBlank() }
+            ) }
+    }.getOrDefault(emptyList())
+    fun saveSubscriptions(items: List<Subscription>) {
+        val a=org.json.JSONArray()
+        items.forEach { sub -> a.put(org.json.JSONObject().put("id", sub.id).put("name", sub.name)
+            .put("url", sub.url).put("updatedAt", sub.updatedAt)
+            .put("uploadBytes", sub.uploadBytes).put("downloadBytes", sub.downloadBytes)
+            .put("totalBytes", sub.totalBytes).put("expireAt", sub.expireAt)
+            .put("webPageUrl", sub.webPageUrl ?: "").put("supportUrl", sub.supportUrl ?: "")) }
+        prefs.edit().putString("subscriptions",a.toString()).apply()
+    }
+}
+
+@Composable
+private fun HeliumTheme(content: @Composable () -> Unit) {
+    val scheme = darkColorScheme(
+        primary = Accent, onPrimary = Color(0xFF062016), secondary = Accent,
+        background = Bg, onBackground = White, surface = Surface, onSurface = White,
+        surfaceVariant = Surface2, onSurfaceVariant = Muted
+    )
+    MaterialTheme(colorScheme = scheme, content = content)
+}
+
+@Composable
+fun HeliumApp(context: Context) {
+    val store = remember { ProfileStore(context) }
+    var profiles by remember {
+        mutableStateOf(store.loadProfiles().map { profile ->
+            val remarks = (profile.engineConfig ?: profile.raw).let(::remarksFromXrayConfig)
+            if (!remarks.isNullOrBlank() && profile.name != remarks) profile.copy(name = remarks) else profile
+        }.also(store::saveProfiles))
+    }
+    var subscriptions by remember { mutableStateOf(store.loadSubscriptions()) }
+    var selectedTab by remember { mutableStateOf(0) }
+    var selectedProfile by remember {
+        mutableStateOf(store.loadSelectedProfileId()?.takeIf { saved -> profiles.any { it.id == saved } }
+            ?: profiles.firstOrNull()?.id)
+    }
+    var showImport by remember { mutableStateOf(false) }
+    var showSubscription by remember { mutableStateOf(false) }
+    var subscriptionPrefill by remember { mutableStateOf("") }
+    var subscriptionLoading by remember { mutableStateOf(false) }
+    var subscriptionError by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf("Импортируйте конфигурацию или добавьте подписку") }
+    val scope = rememberCoroutineScope()
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    LaunchedEffect(selectedProfile, profiles) {
+        profiles.firstOrNull { it.id == selectedProfile }?.let { selected ->
+            context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE).edit()
+                .putString("selected_profile_id", selected.id)
+                .putString("selected_profile_raw", selected.raw)
+                .putString("selected_profile_engine", selected.engineConfig ?: "")
+                .putString("selected_profile_name", selected.name).apply()
+        }
+    }
+    var vpnState by remember { mutableStateOf(context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE).getString("state", "DISCONNECTED") ?: "DISCONNECTED") }
+    var vpnMessage by remember { mutableStateOf("") }
+    var homePingText by remember { mutableStateOf("Пинг ещё не проверялся") }
+    var homePingBusy by remember { mutableStateOf(false) }
+    var fastestBusy by remember { mutableStateOf(false) }
+    var pingAllBusy by remember { mutableStateOf(false) }
+    val pingResults = remember { mutableStateMapOf<String, XrayBridge.ProbeResult>() }
+    var profileSort by remember { mutableStateOf("latency") }
+    var deleteSubscriptionTarget by remember { mutableStateOf<Subscription?>(null) }
+    val selectedForConnect = profiles.firstOrNull { it.id == selectedProfile }
+    var pendingConnectProfileId by remember { mutableStateOf<String?>(null) }
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            val p = profiles.firstOrNull { it.id == pendingConnectProfileId } ?: selectedForConnect
+            if (p != null) {
+                vpnState = "CONNECTING"
+                val intent = Intent(context, HeliumVpnService::class.java).apply {
+                    action = HeliumVpnService.ACTION_START
+                    putExtra(HeliumVpnService.EXTRA_RAW, p.raw)
+                    putExtra(HeliumVpnService.EXTRA_ENGINE_CONFIG, p.engineConfig)
+                    putExtra(HeliumVpnService.EXTRA_NAME, p.name)
+                }
+                ContextCompat.startForegroundService(context, intent)
+            }
+        } else {
+            vpnState = "DISCONNECTED"
+            vpnMessage = "Разрешение VPN не предоставлено"
+        }
+    }
+    DisposableEffect(context) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (intent?.action == MainActivity.ACTION_OPEN_PROFILES) {
+                    selectedTab = 1
+                } else {
+                    vpnState = intent?.getStringExtra(HeliumVpnService.EXTRA_STATE) ?: vpnState
+                    vpnMessage = intent?.getStringExtra(HeliumVpnService.EXTRA_MESSAGE).orEmpty()
+                }
+            }
+        }
+        val filter = android.content.IntentFilter().apply {
+            addAction(HeliumVpnService.ACTION_STATE)
+            addAction(MainActivity.ACTION_OPEN_PROFILES)
+        }
+        ContextCompat.registerReceiver(context, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+    fun requestVpnConnection(profileOverride: Profile? = null) {
+        val p = profileOverride ?: selectedForConnect
+        if (p == null) { notice = "Сначала выберите сервер"; selectedTab = 1; return }
+        context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE).edit()
+            .putString("selected_profile_id", p.id)
+            .putString("selected_profile_raw", p.raw)
+            .putString("selected_profile_engine", p.engineConfig ?: "")
+            .putString("selected_profile_name", p.name).apply()
+        pendingConnectProfileId = p.id
+        val prepare = VpnService.prepare(context)
+        if (prepare != null) vpnPermissionLauncher.launch(prepare) else {
+            vpnState = "CONNECTING"
+            val intent = Intent(context, HeliumVpnService::class.java).apply {
+                action = HeliumVpnService.ACTION_START
+                putExtra(HeliumVpnService.EXTRA_RAW, p.raw)
+                putExtra(HeliumVpnService.EXTRA_ENGINE_CONFIG, p.engineConfig)
+                putExtra(HeliumVpnService.EXTRA_NAME, p.name)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+    }
+    LaunchedEffect(
+        (context as? Activity)?.intent?.getBooleanExtra("tile_request_connect", false),
+        (context as? Activity)?.intent?.getBooleanExtra("open_profiles", false)
+    ) {
+        val activity = context as? Activity
+        if (activity?.intent?.getBooleanExtra("open_profiles", false) == true) {
+            activity.intent.removeExtra("open_profiles")
+            selectedTab = 1
+        }
+        if (activity?.intent?.getBooleanExtra("tile_request_connect", false) == true) {
+            activity.intent.removeExtra("tile_request_connect")
+            requestVpnConnection()
+        }
+    }
+
+    fun stopVpnConnection() {
+        context.startService(Intent(context, HeliumVpnService::class.java).setAction(HeliumVpnService.ACTION_STOP))
+        vpnState = "DISCONNECTING"
+    }
+
+    Surface(Modifier.fillMaxSize(), color = Bg) {
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("HELIUM", fontSize = 22.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp, color = White)
+                    Text("PRIVATE NETWORK", fontSize = 9.sp, letterSpacing = 2.sp, color = Muted)
+                }
+                Box(Modifier.size(38.dp).border(1.dp, Color(0xFF303943), CircleShape), contentAlignment = Alignment.Center) {
+                    Text("H", color = Accent, fontWeight = FontWeight.Bold)
+                }
+            }
+            Box(Modifier.weight(1f)) {
+                when (selectedTab) {
+                    0 -> HomeScreen(
+                        profile = profiles.firstOrNull { it.id == selectedProfile },
+                        count = profiles.size, subscriptionCount = subscriptions.size,
+                        onChoose = { selectedTab = 1 },
+                        onImport = { showImport = true },
+                        onSubscribe = { showSubscription = true },
+                        notice = if (vpnMessage.isNotBlank()) vpnMessage else notice,
+                        connectionState = vpnState, onConnect = { requestVpnConnection() }, onDisconnect = { stopVpnConnection() },
+                        pingText = homePingText, pingBusy = homePingBusy, fastestBusy = fastestBusy,
+                        onPing = {
+                            val p = profiles.firstOrNull { it.id == selectedProfile }
+                            if (p == null) homePingText = "Сначала выберите сервер"
+                            else if (vpnState in setOf("CONNECTED", "CONNECTING", "DISCONNECTING")) homePingText = "Отключите VPN для проверки задержки"
+                            else if (!homePingBusy && !fastestBusy) scope.launch {
+                                homePingBusy = true; homePingText = "Проверяем ${p.name}…"
+                                try {
+                                    val result = withContext(Dispatchers.IO) { XrayBridge.testProfiles(listOf(p), XrayGeoData.ensure(context).absolutePath, 6).first() }
+                                    homePingText = if (result.success) "Пинг: ${result.delayMs} мс" else "Сервер недоступен: ${result.error ?: "нет ответа"}"
+                                } catch (e: Exception) { homePingText = "Ошибка проверки: ${e.message ?: e.javaClass.simpleName}" }
+                                finally { homePingBusy = false }
+                            }
+                        },
+                        onFastest = {
+                            if (vpnState in setOf("CONNECTED", "CONNECTING", "DISCONNECTING")) homePingText = "Отключите VPN перед поиском быстрого сервера"
+                            else if (!fastestBusy && profiles.isNotEmpty()) scope.launch {
+                                fastestBusy = true; homePingText = "Проверяем ${profiles.size} серверов для выбора самого быстрого…"
+                                try {
+                                    val results = withContext(Dispatchers.IO) { XrayBridge.testProfiles(profiles, XrayGeoData.ensure(context).absolutePath, 5) }
+                                    val bestIndex = results.indices.filter { results[it].success && results[it].delayMs != null }
+                                        .minByOrNull { results[it].delayMs!! }
+                                    if (bestIndex == null) homePingText = "Не удалось найти доступный сервер. Проверьте конфигурации."
+                                    else {
+                                        val best = profiles[bestIndex]
+                                        selectedProfile = best.id; store.saveSelectedProfileId(best.id)
+                                        context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE).edit()
+                                            .putString("selected_profile_id", best.id).putString("selected_profile_raw", best.raw)
+                                            .putString("selected_profile_engine", best.engineConfig ?: "").putString("selected_profile_name", best.name).apply()
+                                        homePingText = "Самый быстрый: ${best.name} · ${results[bestIndex].delayMs} мс. Подключаемся…"
+                                        requestVpnConnection(best)
+                                    }
+                                } catch (e: Exception) { homePingText = "Ошибка поиска: ${e.message ?: e.javaClass.simpleName}" }
+                                finally { fastestBusy = false }
+                            }
+                        }
+                    )
+                    1 -> ProfilesScreen(profiles, subscriptions, selectedProfile,
+                        pingResults = pingResults.toMap(), pingAllBusy = pingAllBusy, sortMode = profileSort,
+                        onSortChange = { profileSort = it },
+                        onPingAll = {
+                            if (vpnState in setOf("CONNECTED", "CONNECTING", "DISCONNECTING")) {
+                                homePingText = "Отключите VPN для проверки всех серверов"
+                                selectedTab = 0
+                            } else if (!pingAllBusy && profiles.isNotEmpty()) scope.launch {
+                                pingAllBusy = true
+                                homePingText = "Проверяем ${profiles.size} конфигураций…"
+                                try {
+                                    val results = withContext(Dispatchers.IO) {
+                                        XrayBridge.testProfiles(profiles, XrayGeoData.ensure(context).absolutePath, 5)
+                                    }
+                                    pingResults.clear()
+                                    profiles.forEachIndexed { index, p -> pingResults[p.id] = results[index] }
+                                    val ok = results.count { it.success }
+                                    val best = results.indices.filter { results[it].success && results[it].delayMs != null }
+                                        .minByOrNull { results[it].delayMs!! }
+                                    homePingText = if (best != null)
+                                        "Проверено: $ok/${profiles.size} · лучший ${profiles[best].name}: ${results[best].delayMs} мс"
+                                    else "Доступных серверов: 0 из ${profiles.size}"
+                                    profileSort = "latency"
+                                } catch (e: Exception) {
+                                    homePingText = "Ошибка проверки: ${e.message ?: e.javaClass.simpleName}"
+                                } finally { pingAllBusy = false }
+                            }
+                        },
+                        onSelect = { selectedProfile = it; store.saveSelectedProfileId(it) },
+                        onImport = { showImport = true },
+                        onSubscribe = { showSubscription = true },
+                        onDelete = { id ->
+                            profiles = profiles.filterNot { it.id == id }; store.saveProfiles(profiles)
+                            if (selectedProfile == id) {
+                                selectedProfile = profiles.firstOrNull()?.id
+                                store.saveSelectedProfileId(selectedProfile)
+                            }
+                        },
+                        onTestProfile = { profile ->
+                            selectedProfile = profile.id
+                            store.saveSelectedProfileId(profile.id)
+                            selectedTab = 0
+                            if (vpnState in setOf("CONNECTED", "CONNECTING", "DISCONNECTING")) {
+                                homePingText = "Отключите VPN для проверки задержки"
+                            } else if (!homePingBusy && !fastestBusy) scope.launch {
+                                homePingBusy = true
+                                homePingText = "Проверяем ${profile.name}…"
+                                try {
+                                    val result = withContext(Dispatchers.IO) { XrayBridge.testProfiles(listOf(profile), XrayGeoData.ensure(context).absolutePath, 6).first() }
+                                    homePingText = if (result.success) "${profile.name}: ${result.delayMs} мс" else "${profile.name}: ${result.error ?: "сервер не ответил"}"
+                                } catch (e: Exception) {
+                                    homePingText = "Ошибка проверки: ${e.message ?: e.javaClass.simpleName}"
+                                } finally { homePingBusy = false }
+                            }
+                        },
+                        onTestSubscription = { sub ->
+                            selectedTab = 0
+                            if (vpnState in setOf("CONNECTED", "CONNECTING", "DISCONNECTING")) {
+                                homePingText = "Отключите VPN для проверки подписки"
+                            } else if (!homePingBusy && !fastestBusy) scope.launch {
+                                homePingBusy = true
+                                homePingText = "Загружаем подписку ${sub.name} и проверяем серверы…"
+                                try {
+                                    val response = withContext(Dispatchers.IO) { downloadSubscription(sub.url) }
+                                    val imported = parsePayload(response.body, sub.id, true)
+                                    if (imported.isEmpty()) throw IllegalStateException(subscriptionFormatHint(sub.url, response.body))
+                                    val results = withContext(Dispatchers.IO) {
+                                        XrayBridge.testProfiles(imported, XrayGeoData.ensure(context).absolutePath, 5)
+                                    }
+                                    val passed = results.count { it.success }
+                                    val bestIndex = results.indices.filter { results[it].success && results[it].delayMs != null }
+                                        .minByOrNull { results[it].delayMs!! }
+                                    val best = bestIndex?.let { " · быстрее всех: ${imported[it].name}, ${results[it].delayMs} мс" }.orEmpty()
+                                    val usage = response.totalBytes?.let { total ->
+                                        val used = (response.uploadBytes ?: 0L) + (response.downloadBytes ?: 0L)
+                                        " · трафик ${formatBytes(used)}/${formatBytes(total)}"
+                                    }.orEmpty()
+                                    val expiry = response.expireAt?.takeIf { it > 0L }?.let { " · до ${formatExpiry(it)}" }.orEmpty()
+                                    homePingText = "${sub.name}: доступно $passed из ${results.size}$best$usage$expiry"
+                                } catch (e: Exception) {
+                                    homePingText = "Проверка подписки не пройдена: ${e.message ?: e.javaClass.simpleName}"
+                                } finally { homePingBusy = false }
+                            }
+                        },
+                        onRefresh = { sub ->
+                            scope.launch {
+                                notice = "Обновляем ${sub.name}…"
+                                runCatching {
+                                    val response = withContext(Dispatchers.IO) { downloadSubscription(sub.url) }
+                                    val imported = parsePayload(response.body, sub.id, true)
+                                    if (imported.isEmpty()) throw IllegalStateException(subscriptionFormatHint(sub.url, response.body))
+                                    profiles = profiles.filterNot { it.sourceId == sub.id } + imported
+                                    store.saveProfiles(profiles)
+                                    subscriptions = subscriptions.map { existing ->
+                                        if (existing.id == sub.id) response.metadata(sub.id, sub.name, sub.url).copy(
+                                            uploadBytes = response.uploadBytes ?: existing.uploadBytes,
+                                            downloadBytes = response.downloadBytes ?: existing.downloadBytes,
+                                            totalBytes = response.totalBytes ?: existing.totalBytes,
+                                            expireAt = response.expireAt ?: existing.expireAt,
+                                            webPageUrl = response.webPageUrl ?: existing.webPageUrl,
+                                            supportUrl = response.supportUrl ?: existing.supportUrl
+                                        ) else existing
+                                    }
+                                    store.saveSubscriptions(subscriptions)
+                                    notice = "Обновлено: ${imported.size} конфигураций"
+                                }.onFailure { notice = "Не удалось обновить подписку: ${it.message}" }
+                            }
+                        },
+                        onDeleteSubscription = { sub ->
+                            subscriptions = subscriptions.filterNot { it.id == sub.id }; store.saveSubscriptions(subscriptions)
+                            profiles = profiles.filterNot { it.sourceId == sub.id }; store.saveProfiles(profiles)
+                        }
+                    )
+                    else -> SettingsScreen()
+                }
+            }
+            NavigationBar(containerColor = Color(0xFF0D1116), contentColor = White) {
+                listOf("Главная", "Профили", "Настройки").forEachIndexed { index, label ->
+                    NavigationBarItem(
+                        selected = selectedTab == index,
+                        onClick = { selectedTab = index },
+                        icon = { Text(listOf("◉", "⌘", "⚙")[index], fontSize = 19.sp) },
+                        label = { Text(label, fontSize = 11.sp) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Accent, selectedTextColor = Accent,
+                            indicatorColor = Color(0xFF1D302A), unselectedIconColor = Muted,
+                            unselectedTextColor = Muted
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    if (showImport) {
+        ImportDialog(onDismiss = { showImport = false }, onImport = { input ->
+            val value = input.trim()
+            if (value.startsWith("http://", true) || value.startsWith("https://", true)) {
+                subscriptionPrefill = value
+                showImport = false
+                showSubscription = true
+            } else {
+                val parsed = parsePayload(value, null, false)
+                if (parsed.isNotEmpty()) {
+                    profiles = profiles + parsed
+                    store.saveProfiles(profiles)
+                    selectedProfile = parsed.first().id
+                    store.saveSelectedProfileId(selectedProfile)
+                    notice = "Добавлено конфигураций: ${parsed.size}"
+                    showImport = false
+                } else notice = "Не удалось распознать конфигурацию. Проверьте ссылку или формат."
+            }
+        })
+    }
+    if (showSubscription) {
+        SubscriptionDialog(
+            loading = subscriptionLoading,
+            error = subscriptionError,
+            initialUrl = subscriptionPrefill,
+            onDismiss = { if (!subscriptionLoading) { showSubscription = false; subscriptionError = null; subscriptionPrefill = "" } },
+            onAdd = { name, url ->
+                if (!subscriptionLoading) scope.launch {
+                    subscriptionLoading = true
+                    subscriptionError = null
+                    notice = "Загружаем подписку…"
+                    try {
+                        val response = withContext(Dispatchers.IO) { downloadSubscription(url) }
+                        val id = UUID.randomUUID().toString()
+                        val imported = parsePayload(response.body, id, true)
+                        if (imported.isEmpty()) throw IllegalArgumentException(subscriptionFormatHint(url, response.body))
+                        val sub = response.metadata(id, name.ifBlank { "Моя подписка" }, url)
+                        subscriptions = subscriptions + sub
+                        store.saveSubscriptions(subscriptions)
+                        profiles = profiles + imported
+                        store.saveProfiles(profiles)
+                        if (selectedProfile == null) {
+                            selectedProfile = imported.firstOrNull()?.id
+                            store.saveSelectedProfileId(selectedProfile)
+                        }
+                        notice = "Подписка добавлена: ${imported.size} серверов"
+                        showSubscription = false
+                        subscriptionPrefill = ""
+                    } catch (e: Exception) {
+                        val message = e.message ?: "Неизвестная ошибка"
+                        subscriptionError = message
+                        notice = "Ошибка подписки: $message"
+                    } finally {
+                        subscriptionLoading = false
+                    }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun HomeScreen(
+    profile: Profile?, count: Int, subscriptionCount: Int,
+    onChoose: () -> Unit, onImport: () -> Unit, onSubscribe: () -> Unit, notice: String,
+    connectionState: String, onConnect: () -> Unit, onDisconnect: () -> Unit,
+    pingText: String, pingBusy: Boolean, fastestBusy: Boolean,
+    onPing: () -> Unit, onFastest: () -> Unit
+) {
+    val connected = connectionState == "CONNECTED"
+    val busy = connectionState == "CONNECTING" || connectionState == "DISCONNECTING"
+    val action = if (connected) onDisconnect else onConnect
+    val statusText = when (connectionState) {
+        "CONNECTED" -> "Подключено"
+        "CONNECTING" -> "Подключаемся…"
+        "DISCONNECTING" -> "Отключаемся…"
+        "ERROR" -> "Не удалось подключиться"
+        else -> "Не подключено"
+    }
+    val statusColor = if (connected) Color(0xFF39D99A) else if (connectionState == "ERROR") Color(0xFFFF8F8F) else Muted
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(Modifier.height(10.dp))
+
+        Column(
+            Modifier.fillMaxWidth()
+                .background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(Color(0xFF172720), Color(0xFF121A1B), Color(0xFF11151B))
+                    ),
+                    RoundedCornerShape(30.dp)
+                )
+                .border(1.dp, Color(0xFF263B34), RoundedCornerShape(30.dp))
+                .padding(horizontal = 20.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(188.dp)) {
+                Box(Modifier.size(176.dp).border(1.dp, Accent.copy(alpha = if (connected) .55f else .24f), CircleShape))
+                Box(Modifier.size(150.dp).border(1.dp, Color(0xFF3A5148), CircleShape))
+                Box(
+                    Modifier.size(118.dp)
+                        .background(if (connected) Color(0xFF183D30) else Color(0xFF1A2925), CircleShape)
+                        .border(1.5.dp, if (connected) Color(0xFF46DDA6) else Color(0xFF6DAF94), CircleShape)
+                        .clickable(enabled = !busy && profile != null, onClick = action),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("⏻", color = if (connected) Color(0xFF66E6B5) else Accent, fontSize = 54.sp, fontWeight = FontWeight.Light)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.size(8.dp).background(statusColor, CircleShape))
+                Text(statusText, color = if (connected) Color(0xFF59DDA8) else White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.height(7.dp))
+            Text(
+                if (profile == null) "Выберите сервер для подключения" else profile.name,
+                color = White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                if (profile == null) "Нет выбранной конфигурации" else "${profile.protocol.uppercase()}  ·  ${profile.address}",
+                color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier.fillMaxWidth().background(Color(0xFF1B242B), RoundedCornerShape(16.dp))
+                    .clickable(onClick = onChoose).padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("◎", color = Accent, fontSize = 20.sp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("СЕРВЕР", color = Muted, fontSize = 8.sp, letterSpacing = 1.3.sp)
+                    Text(profile?.name ?: "Выбрать сервер", color = White, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Text("›", color = Muted, fontSize = 25.sp)
+            }
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = action,
+                enabled = profile != null && !busy,
+                modifier = Modifier.fillMaxWidth().height(52.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (connected) Color(0xFF38272C) else Color(0xFF1C2A31),
+                    contentColor = if (connected) Color(0xFFFFA0A0) else Accent,
+                    disabledContainerColor = Color(0xFF20252B),
+                    disabledContentColor = Muted
+                )
+            ) {
+                Text(
+                    when (connectionState) {
+                        "CONNECTED" -> "ОТКЛЮЧИТЬ"
+                        "CONNECTING" -> "ПОДКЛЮЧЕНИЕ…"
+                        "DISCONNECTING" -> "ОТКЛЮЧЕНИЕ…"
+                        else -> "ПОДКЛЮЧИТЬСЯ"
+                    },
+                    letterSpacing = 1.1.sp, fontWeight = FontWeight.SemiBold
+                )
+            }
+            if (connectionState == "ERROR" && notice.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
+                Text(notice, color = Color(0xFFFFA0A0), fontSize = 10.sp, lineHeight = 14.sp,
+                    modifier = Modifier.fillMaxWidth(), maxLines = 6, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("ЗАДЕРЖКА", color = Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        if (pingBusy || fastestBusy) PingPulse()
+                        Text(pingText, color = if (pingText.startsWith("Ошибка") || pingText.startsWith("Сервер недоступен")) Color(0xFFFFA0A0) else White,
+                            fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                TextButton(onClick = onPing, enabled = !pingBusy && !fastestBusy && !busy && !connected) {
+                    Text(if (pingBusy) "ПРОВЕРКА…" else "ПИНГ", color = Accent, fontSize = 10.sp)
+                }
+            }
+            OutlinedButton(onClick = onFastest, enabled = !fastestBusy && !pingBusy && count > 0 && !busy && !connected,
+                modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent)) {
+                Text(if (fastestBusy) "ПОИСК САМОГО БЫСТРОГО…" else "⚡  ПОДКЛЮЧИТЬ САМЫЙ БЫСТРЫЙ", fontSize = 11.sp, letterSpacing = .5.sp)
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                Modifier.weight(1f).background(Surface, RoundedCornerShape(18.dp)).padding(15.dp)
+            ) {
+                Text("СЕРВЕРЫ", color = Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
+                Spacer(Modifier.height(5.dp))
+                Text(count.toString(), color = White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Column(
+                Modifier.weight(1f).background(Surface, RoundedCornerShape(18.dp)).padding(15.dp)
+            ) {
+                Text("ПОДПИСКИ", color = Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
+                Spacer(Modifier.height(5.dp))
+                Text(subscriptionCount.toString(), color = White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ActionCard("Импорт конфигурации", "＋", Modifier.weight(1f), onImport)
+            ActionCard("Добавить подписку", "↗", Modifier.weight(1f), onSubscribe)
+        }
+        if (connectionState != "ERROR" && notice.isNotBlank() && notice != "Импортируйте конфигурацию или добавьте подписку") {
+            Spacer(Modifier.height(8.dp))
+            Text(notice, color = Muted, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun PingPulse() {
+    val transition = rememberInfiniteTransition(label = "pingPulse")
+    val scale by transition.animateFloat(initialValue = 0.72f, targetValue = 1.35f,
+        animationSpec = infiniteRepeatable(tween(720), RepeatMode.Reverse), label = "pingScale")
+    val alpha by transition.animateFloat(initialValue = 0.75f, targetValue = 0.18f,
+        animationSpec = infiniteRepeatable(tween(720), RepeatMode.Reverse), label = "pingAlpha")
+    Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(12.dp).graphicsLayer(scaleX = scale, scaleY = scale)
+            .border(1.dp, Accent.copy(alpha = alpha), CircleShape))
+        Box(Modifier.size(5.dp).background(Accent, CircleShape))
+    }
+}
+
+@Composable private fun StatCard(title: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier.background(Surface, RoundedCornerShape(18.dp)).padding(16.dp)) {
+        Text(title, color = Muted, fontSize = 9.sp, letterSpacing = 1.3.sp)
+        Spacer(Modifier.height(7.dp)); Text(value, color = White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+@Composable private fun ActionCard(title: String, symbol: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Row(modifier.height(66.dp).background(Surface, RoundedCornerShape(16.dp)).clickable(onClick=onClick).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        Text(symbol, color = Accent, fontSize = 23.sp)
+        Text(title, color = White, fontSize = 11.sp, fontWeight = FontWeight.Medium, lineHeight = 15.sp)
+    }
+}
+
+@Composable
+private fun ProfilesScreen(
+    profiles: List<Profile>, subscriptions: List<Subscription>, selected: String?,
+    pingResults: Map<String, XrayBridge.ProbeResult>, pingAllBusy: Boolean, sortMode: String,
+    onSortChange: (String) -> Unit, onPingAll: () -> Unit,
+    onSelect: (String) -> Unit, onImport: () -> Unit, onSubscribe: () -> Unit,
+    onDelete: (String) -> Unit, onTestProfile: (Profile) -> Unit, onTestSubscription: (Subscription) -> Unit,
+    onRefresh: (Subscription) -> Unit, onDeleteSubscription: (Subscription) -> Unit
+) {
+    var deleteTarget by remember { mutableStateOf<Profile?>(null) }
+    var deleteSubTarget by remember { mutableStateOf<Subscription?>(null) }
+    var expandedProfile by remember { mutableStateOf<String?>(null) }
+    val displayedProfiles = remember(profiles, pingResults, sortMode) {
+        when (sortMode) {
+            "latency" -> profiles.sortedWith(compareBy<Profile> {
+                val r = pingResults[it.id]
+                when { r == null -> 2; r.success && r.delayMs != null -> 0; else -> 1 }
+            }.thenBy { pingResults[it.id]?.delayMs ?: Long.MAX_VALUE })
+            "name" -> profiles.sortedBy { it.name.lowercase() }
+            else -> profiles
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                Text("Профили", color = White, fontSize = 29.sp, fontWeight = FontWeight.Bold)
+                Text("${profiles.size} серверов · ${subscriptions.size} подписок", color = Muted, fontSize = 12.sp)
+            }
+            TextButton(onClick = onImport) { Text("＋ Импорт", color = Accent, fontWeight = FontWeight.SemiBold) }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            OutlinedButton(onClick = onImport, shape = RoundedCornerShape(24.dp)) { Text("Ссылка / файл", fontSize = 11.sp) }
+            OutlinedButton(onClick = onSubscribe, shape = RoundedCornerShape(24.dp)) { Text("Подписка", fontSize = 11.sp) }
+        }
+        Spacer(Modifier.height(9.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            OutlinedButton(onClick = onPingAll, enabled = !pingAllBusy && profiles.isNotEmpty(),
+                modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
+                if (pingAllBusy) { PingPulse(); Spacer(Modifier.width(7.dp)) }
+                Text(if (pingAllBusy) "ПРОВЕРЯЕМ…" else "↗ ПИНГ ВСЕХ", color = Accent, fontSize = 10.sp)
+            }
+            TextButton(onClick = { onSortChange("latency") }) {
+                Text(if (sortMode == "latency") "● Пинг" else "Пинг", color = if (sortMode == "latency") Accent else Muted, fontSize = 10.sp)
+            }
+            TextButton(onClick = { onSortChange("name") }) {
+                Text(if (sortMode == "name") "● Имя" else "Имя", color = if (sortMode == "name") Accent else Muted, fontSize = 10.sp)
+            }
+            TextButton(onClick = { onSortChange("original") }) {
+                Text("Сброс", color = if (sortMode == "original") Accent else Muted, fontSize = 10.sp)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+            if (subscriptions.isNotEmpty()) {
+                item { SectionLabel("ПОДПИСКИ", "${subscriptions.size}") }
+                items(subscriptions, key = { "sub-${it.id}" }) { sub ->
+                    Row(Modifier.fillMaxWidth().background(Surface, RoundedCornerShape(20.dp)).padding(horizontal = 16.dp, vertical = 15.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(38.dp).background(Color(0xFF1D302A), CircleShape), contentAlignment = Alignment.Center) {
+                            Text("↻", color = Accent, fontSize = 20.sp)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(sub.name, color = White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                            Text("${profiles.count { it.sourceId == sub.id }} серверов · подписка", color = Muted, fontSize = 11.sp)
+                            val used = (sub.uploadBytes ?: 0L) + (sub.downloadBytes ?: 0L)
+                            if (sub.uploadBytes != null || sub.downloadBytes != null || sub.totalBytes != null) {
+                                Text("Использовано: ${formatBytes(used)}${sub.totalBytes?.let { " / ${formatBytes(it)}" } ?: ""}", color = Muted, fontSize = 11.sp)
+                            }
+                            sub.expireAt?.takeIf { it > 0L }?.let {
+                                Text("Действует до: ${formatExpiry(it)}", color = Muted, fontSize = 11.sp)
+                            }
+                            val context = LocalContext.current
+                            sub.webPageUrl?.let { link ->
+                                Text("Сайт подписки", color = Accent, fontSize = 11.sp,
+                                    modifier = Modifier.clickable { openExternalUrl(context, link) })
+                            }
+                            sub.supportUrl?.let { link ->
+                                Text("Техподдержка", color = Accent, fontSize = 11.sp,
+                                    modifier = Modifier.clickable { openExternalUrl(context, link) })
+                            }
+                        }
+                        IconAction("✓", "Проверить подписку", onClick = { onTestSubscription(sub) }, tint = Accent)
+                        IconAction("↻", "Обновить подписку", onClick = { onRefresh(sub) }, tint = Accent)
+                        IconAction("×", "Удалить подписку", onClick = { deleteSubTarget = sub })
+                    }
+                }
+            }
+            item { SectionLabel("СЕРВЕРЫ", "${profiles.size}") }
+            items(displayedProfiles, key = { it.id }) { profile ->
+                val details = remember(profile.raw, profile.protocol, profile.address) { extractProfileDetails(profile) }
+                val isSelected = profile.id == selected
+                val isExpanded = expandedProfile == profile.id
+                Column(
+                    Modifier.fillMaxWidth()
+                        .background(if (isSelected) Color(0xFF172820) else Surface, RoundedCornerShape(20.dp))
+                        .border(1.dp, if (isSelected) Color(0xFF456657) else Color(0xFF1A2028), RoundedCornerShape(20.dp))
+                ) {
+                    Row(Modifier.fillMaxWidth().clickable {
+                        onSelect(profile.id)
+                        expandedProfile = if (isExpanded) null else profile.id
+                    }.padding(start = 16.dp, top = 16.dp, bottom = 15.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(40.dp).background(if (isSelected) Color(0xFF254638) else Surface2, CircleShape), contentAlignment = Alignment.Center) {
+                            Text(protocolGlyph(profile.protocol), color = if (isSelected) Accent else Muted, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Text(profile.name, color = White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (isSelected) Text("ВЫБРАН", color = Accent, fontSize = 8.sp, fontWeight = FontWeight.Bold, letterSpacing = .7.sp)
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text("${details.protocol}  ·  ${details.transport}  ·  ${details.security}", color = Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Spacer(Modifier.height(3.dp))
+                            Text(details.endpoint, color = Color(0xFFADB6C0), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            pingResults[profile.id]?.let { result ->
+                                Text(
+                                    if (result.success && result.delayMs != null) "● ${result.delayMs} мс"
+                                    else "● Нет ответа",
+                                    color = if (result.success) Accent else Color(0xFFFF9999),
+                                    fontSize = 10.sp, fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        Text(if (isExpanded) "⌃" else "⌄", color = Muted, fontSize = 20.sp, modifier = Modifier.padding(horizontal = 5.dp))
+                        IconAction("×", "Удалить профиль", onClick = { deleteTarget = profile })
+                    }
+                    if (isExpanded) {
+                        HorizontalDivider(color = Color(0xFF29323C), modifier = Modifier.padding(horizontal = 16.dp))
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
+                                InfoChip("ПРОТОКОЛ", details.protocol, Modifier.weight(1f))
+                                InfoChip("ТРАНСПОРТ", details.transport, Modifier.weight(1f))
+                                InfoChip("ЗАЩИТА", details.security, Modifier.weight(1f))
+                            }
+                            DetailLine("Адрес сервера", details.endpoint)
+                            DetailLine("Шифрование", details.encryption)
+                            DetailLine("TLS / Reality", details.tlsDetails)
+                            DetailLine("Flow", details.flow)
+                            DetailLine("SNI", details.serverName)
+                            DetailLine("Fingerprint", details.fingerprint)
+                            DetailLine("DNS из JSON", dnsSummary(profile.engineConfig))
+                            DetailLine("Дополнительно", details.extra)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(onClick = { onTestProfile(profile) }, modifier = Modifier.weight(1f)) {
+                                    Text("Проверить сервер", color = Accent, fontSize = 11.sp)
+                                }
+                                OutlinedButton(onClick = { deleteTarget = profile }, modifier = Modifier.weight(1f)) {
+                                    Text("Удалить", color = Color(0xFFFF9B9B), fontSize = 11.sp)
+                                }
+                            }
+                            Text("Нажмите на карточку, чтобы свернуть", color = Muted, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+            if (profiles.isEmpty() && subscriptions.isEmpty()) item {
+                Box(Modifier.fillMaxWidth().padding(top = 55.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Пока нет конфигураций", color = White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(6.dp))
+                        Text("Добавьте ссылку или подписку 3x-ui", color = Muted, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+    }
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null }, containerColor = Surface,
+            title = { Text("Удалить конфигурацию?", color = White) },
+            text = { Text("Конфигурация «${target.name}» будет удалена из списка. Это действие нельзя отменить.", color = Muted) },
+            confirmButton = { TextButton(onClick = { onDelete(target.id); deleteTarget = null }) { Text("Удалить", color = Color(0xFFFF8A80)) } },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Отмена", color = Muted) } }
+        )
+    }
+    deleteSubTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteSubTarget = null }, containerColor = Surface,
+            title = { Text("Удалить подписку?", color = White) },
+            text = { Text("Подписка «${target.name}» и все ${profiles.count { it.sourceId == target.id }} связанных конфигураций будут удалены.", color = Muted) },
+            confirmButton = { TextButton(onClick = { onDeleteSubscription(target); deleteSubTarget = null }) { Text("Удалить всё", color = Color(0xFFFF8A80)) } },
+            dismissButton = { TextButton(onClick = { deleteSubTarget = null }) { Text("Отмена", color = Muted) } }
+        )
+    }
+}
+
+@Composable private fun SectionLabel(title: String, count: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, color = Muted, fontSize = 10.sp, letterSpacing = 1.6.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.width(8.dp))
+        Text(count, color = Muted, fontSize = 10.sp)
+    }
+}
+
+@Composable private fun IconAction(symbol: String, description: String, onClick: () -> Unit, tint: Color = Muted) {
+    IconButton(onClick = onClick, modifier = Modifier.size(34.dp)) {
+        Text(symbol, color = tint, fontSize = 19.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable private fun InfoChip(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier.background(Color(0xFF202832), RoundedCornerShape(11.dp)).padding(horizontal = 9.dp, vertical = 9.dp)) {
+        Text(label, color = Muted, fontSize = 8.sp, letterSpacing = .7.sp, maxLines = 1)
+        Spacer(Modifier.height(4.dp))
+        Text(value, color = White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable private fun DetailLine(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+        Text(label, color = Muted, fontSize = 11.sp, modifier = Modifier.width(112.dp))
+        Text(value, color = White, fontSize = 11.sp, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
+    }
+}
+
+
+private fun dnsSummary(engineConfig: String?): String {
+    if (engineConfig.isNullOrBlank()) return "По умолчанию"
+    return runCatching {
+        val dns = org.json.JSONObject(engineConfig).optJSONObject("dns") ?: return@runCatching "По умолчанию"
+        val servers = dns.optJSONArray("servers")
+        val serverNames = servers?.let { array ->
+            (0 until array.length()).mapNotNull { i ->
+                when (val item = array.opt(i)) {
+                    is String -> item.takeIf { it.isNotBlank() }
+                    is org.json.JSONObject -> item.optString("address").takeIf { it.isNotBlank() }
+                    else -> null
+                }
+            }.joinToString(", ")
+        }.orEmpty()
+        val strategy = dns.optString("queryStrategy").takeIf { it.isNotBlank() }
+        listOf(serverNames, strategy?.let { "стратегия $it" }).filterNotNull().filter { it.isNotBlank() }
+            .joinToString(" · ").ifBlank { "Настройки DNS заданы в JSON" }
+    }.getOrDefault("Настройки DNS заданы в JSON")
+}
+
+private data class ProfileDetails(
+    val protocol: String, val transport: String, val security: String, val endpoint: String,
+    val encryption: String, val tlsDetails: String, val flow: String,
+    val serverName: String, val fingerprint: String, val extra: String
+)
+
+private fun protocolGlyph(protocol: String): String = when (protocol.uppercase()) {
+    "VLESS" -> "VL"; "VMESS" -> "VM"; "TROJAN" -> "TR"; "SHADOWSOCKS" -> "SS"
+    "HYSTERIA2" -> "H2"; "TUIC" -> "TU"; "WIREGUARD" -> "WG"; "SOCKS" -> "SO"
+    "HTTP" -> "HT"; else -> protocol.take(2).uppercase()
+}
+
+private fun extractProfileDetails(profile: Profile): ProfileDetails {
+    val raw = profile.raw.trim()
+    val json = runCatching { org.json.JSONObject(raw) }.getOrNull()
+    if (json != null && json.has("protocol")) {
+        val protocol = json.optString("protocol", profile.protocol).uppercase()
+        val settings = json.optJSONObject("settings") ?: org.json.JSONObject()
+        val stream = json.optJSONObject("streamSettings") ?: org.json.JSONObject()
+        val networkRaw = stream.optString("network").ifBlank { "tcp" }
+        val network = when (networkRaw.lowercase()) {
+            "xhttp" -> "XHTTP"
+            "grpc" -> "gRPC"
+            "ws" -> "WebSocket"
+            "httpupgrade" -> "HTTP Upgrade"
+            "mkcp" -> "mKCP"
+            else -> networkRaw.uppercase()
+        }
+        val securityRaw = stream.optString("security").ifBlank { "none" }
+        val security = securityRaw.uppercase()
+        val hostPort = xrayEndpoint(settings, profile.address)
+        val tls = stream.optJSONObject("tlsSettings")
+        val reality = stream.optJSONObject("realitySettings")
+        val tlsSettings = reality ?: tls
+        val sni = tlsSettings?.optString("serverName")?.takeIf { it.isNotBlank() } ?: "Не задан"
+        val fp = tlsSettings?.optString("fingerprint")?.takeIf { it.isNotBlank() } ?: "Не задан"
+        val users = settings.optJSONArray("vnext")?.optJSONObject(0)?.optJSONArray("users")?.optJSONObject(0)
+            ?: settings.optJSONArray("servers")?.optJSONObject(0)
+        val encryption = when (protocol.lowercase()) {
+            "trojan" -> "Пароль (Trojan)"
+            "vless" -> users?.optString("encryption")?.takeIf { it.isNotBlank() } ?: "none"
+            "vmess" -> users?.optString("security")?.takeIf { it.isNotBlank() }
+                ?: settings.optString("security").takeIf { it.isNotBlank() } ?: "auto"
+            "shadowsocks" -> settings.optString("method").takeIf { it.isNotBlank() }
+                ?: users?.optString("method")?.takeIf { it.isNotBlank() } ?: "Не указано"
+            else -> users?.optString("encryption")?.takeIf { it.isNotBlank() } ?: "Не указано"
+        }
+        val flow = users?.optString("flow")?.takeIf { it.isNotBlank() } ?: "—"
+        val xhttp = stream.optJSONObject("xhttpSettings")
+        val ws = stream.optJSONObject("wsSettings")
+        val grpc = stream.optJSONObject("grpcSettings")
+        val tcp = stream.optJSONObject("tcpSettings")
+        val httpUpgrade = stream.optJSONObject("httpupgradeSettings")
+        val alpn = tlsSettings?.optJSONArray("alpn")?.let { a ->
+            (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotBlank) }.joinToString(", ")
+        }?.ifBlank { null } ?: "Не задан"
+        val finalmask = stream.optJSONObject("finalmask")
+        val tcpMask = finalmask?.optJSONArray("tcp")?.optJSONObject(0)
+        val extra = buildList<String> {
+            if (securityRaw.equals("tls", true) || securityRaw.equals("reality", true)) add("ALPN: $alpn")
+            when (networkRaw.lowercase()) {
+                "xhttp" -> {
+                    xhttp?.optString("mode")?.takeIf { it.isNotBlank() }?.let { add("XHTTP mode: $it") }
+                    xhttp?.optString("path")?.takeIf { it.isNotBlank() }?.let { add("Path: $it") }
+                    xhttp?.optString("host")?.takeIf { it.isNotBlank() }?.let { add("Host: $it") }
+                    xhttp?.optString("xPaddingBytes")?.takeIf { it.isNotBlank() }?.let { add("Padding: $it") }
+                }
+                "ws" -> {
+                    ws?.optString("path")?.takeIf { it.isNotBlank() }?.let { add("WS path: $it") }
+                    ws?.optJSONObject("headers")?.let { h ->
+                        h.optString("Host").takeIf { it.isNotBlank() }?.let { add("WS Host: $it") }
+                    }
+                }
+                "grpc" -> grpc?.optString("serviceName")?.takeIf { it.isNotBlank() }?.let { add("gRPC service: $it") }
+                "httpupgrade" -> {
+                    httpUpgrade?.optString("path")?.takeIf { it.isNotBlank() }?.let { add("HTTP Upgrade path: $it") }
+                    httpUpgrade?.optString("host")?.takeIf { it.isNotBlank() }?.let { add("HTTP Upgrade Host: $it") }
+                }
+                "tcp" -> tcp?.optJSONObject("header")?.optString("type")?.takeIf { it.isNotBlank() }?.let { add("TCP header: $it") }
+            }
+            reality?.optString("publicKey")?.takeIf { it.isNotBlank() }?.let { add("Reality public key: ${it.take(12)}…") }
+            reality?.optString("shortId")?.takeIf { it.isNotBlank() }?.let { add("Short ID: $it") }
+            if (tcpMask != null) {
+                val maskType = tcpMask.optString("type").ifBlank { "fragment" }
+                add("Finalmask: $maskType")
+                tcpMask.optJSONObject("settings")?.let { mask ->
+                    mask.optString("packets").takeIf { it.isNotBlank() }?.let { add("Fragment packets: $it") }
+                    mask.optString("length").takeIf { it.isNotBlank() }?.let { add("Fragment length: $it") }
+                    mask.optString("delay").takeIf { it.isNotBlank() }?.let { add("Fragment delay: $it") }
+                }
+            }
+        }.joinToString(" · ").ifBlank { "—" }
+        val tlsLabel = when (securityRaw.lowercase()) {
+            "reality" -> "Reality"
+            "tls" -> "TLS"
+            "none" -> "Без TLS"
+            else -> securityRaw.uppercase()
+        }
+        return ProfileDetails(protocol, network, security, hostPort, encryption, tlsLabel, flow, sni, fp, extra)
+    }
+
+    val uri = runCatching { java.net.URI(raw) }.getOrNull()
+    if (uri != null) {
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val query = parseQuery(uri.rawQuery)
+        val host = uri.host ?: profile.address
+        val port = if (uri.port > 0) ":${uri.port}" else ""
+        val endpoint = "$host$port"
+        val network = query["type"] ?: query["network"] ?: if (scheme == "hysteria2" || scheme == "hy2") "UDP" else "TCP"
+        val security = query["security"] ?: when (scheme) {
+            "vless", "vmess", "trojan" -> "TLS not specified"
+            "hysteria2", "hy2", "tuic" -> "TLS"
+            else -> "—"
+        }
+        var encryption = query["encryption"] ?: query["method"] ?: query["cipher"] ?: "—"
+        val flow = query["flow"] ?: "—"
+        val sni = query["sni"] ?: query["peer"] ?: "—"
+        val fp = query["fp"] ?: query["fingerprint"] ?: "—"
+        val extra = listOfNotNull(query["path"]?.let { "Path: $it" }, query["serviceName"]?.let { "gRPC: $it" }, query["alpn"]?.let { "ALPN: $it" }).joinToString(" · ").ifBlank { "—" }
+        if (scheme == "vmess") {
+            val encoded = raw.substringAfter("://", "").substringBefore("#")
+            val vmess = runCatching { org.json.JSONObject(String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)) }.getOrNull()
+            if (vmess != null) {
+                val vmessHost = vmess.optString("add").ifBlank { host }
+                val vmessPort = vmess.optString("port").takeIf { it.isNotBlank() }
+                return ProfileDetails("VMess", vmess.optString("net", "tcp").uppercase(), vmess.optString("tls", "none").uppercase(), "$vmessHost${vmessPort?.let { ":$it" } ?: ""}", vmess.optString("scy").ifBlank { "auto" }, vmess.optString("tls").ifBlank { "none" }.uppercase(), "—", vmess.optString("sni").ifBlank { "—" }, "—", "AlterId: ${vmess.optString("aid", "0")} · Host: ${vmess.optString("host").ifBlank { "—" }} · Path: ${vmess.optString("path").ifBlank { "—" }}")
+            }
+        }
+        if (scheme == "ss") {
+            val userInfo = uri.rawUserInfo.orEmpty()
+            if (userInfo.contains(":")) encryption = userInfo.substringBefore(":")
+            else runCatching { String(Base64.decode(userInfo, Base64.DEFAULT), Charsets.UTF_8).substringBefore(":") }.getOrNull()?.let { encryption = it }
+        }
+        return ProfileDetails(profile.protocol, network.uppercase(), security.uppercase(), endpoint, encryption, security.uppercase(), flow, sni, fp, extra)
+    }
+    return ProfileDetails(profile.protocol, "Не указан", "Не указана", profile.address, "Не указано", "—", "—", "—", "—", "Импортированная конфигурация")
+}
+
+private fun parseQuery(raw: String?): Map<String, String> = raw.orEmpty().split('&').mapNotNull { part ->
+    if (part.isBlank()) return@mapNotNull null
+    val key = runCatching { java.net.URLDecoder.decode(part.substringBefore('='), "UTF-8") }.getOrDefault(part.substringBefore('='))
+    val value = runCatching { java.net.URLDecoder.decode(part.substringAfter('=', ""), "UTF-8") }.getOrDefault(part.substringAfter('=', ""))
+    key.lowercase() to value
+}.toMap()
+
+private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): String {
+    val vnext = settings.optJSONArray("vnext")?.optJSONObject(0)
+    val server = settings.optJSONArray("servers")?.optJSONObject(0)
+    val peer = settings.optJSONArray("peers")?.optJSONObject(0)
+    val host = vnext?.optString("address")?.takeIf { it.isNotBlank() }
+        ?: server?.optString("address")?.takeIf { it.isNotBlank() }
+        ?: peer?.optString("address")?.takeIf { it.isNotBlank() }
+        ?: settings.optString("address").takeIf { it.isNotBlank() } ?: fallback
+    val port = vnext?.optInt("port", 0)?.takeIf { it > 0 }
+        ?: server?.optInt("port", 0)?.takeIf { it > 0 }
+        ?: peer?.optInt("port", 0)?.takeIf { it > 0 }
+    return if (port != null) "$host:$port" else host
+}
+
+@Composable private fun SettingsScreen() {
+    Column(Modifier.fillMaxSize().padding(20.dp)) {
+        Text("Настройки", color = White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(20.dp))
+        SettingsRow("Тема интерфейса", "Тёмная · по умолчанию")
+        SettingsRow("VPN-движок", "sing-box · интеграция следующим этапом")
+        SettingsRow("Версия", "Helium 0.8.6 · Expanded status")
+        SettingsRow("MTProto", "Профили прокси; не системный VPN")
+    }
+}
+@Composable private fun SettingsRow(title: String, value: String) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 13.dp)) {
+        Text(title, color = White, fontWeight = FontWeight.Medium)
+        Text(value, color = Muted, fontSize = 11.sp)
+    }
+    HorizontalDivider(color = Surface2)
+}
+
+@Composable private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    AlertDialog(onDismissRequest = onDismiss, containerColor = Surface,
+        title = { Text("Импорт конфигурации", color = White) },
+        text = { Column {
+            Text("Вставьте ссылку, JSON, список конфигураций или отсканируйте QR-код.", color = Muted, fontSize = 12.sp)
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(value = text, onValueChange = { text=it }, modifier=Modifier.fillMaxWidth(),
+                minLines=4, placeholder={Text("vless://… или URL подписки", color=Muted)})
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { readClipboard(context)?.let { text = it } }, modifier = Modifier.weight(1f)) {
+                    Text("Вставить", color = Accent, fontSize = 11.sp)
+                }
+                OutlinedButton(onClick = {
+                    GmsBarcodeScanning.getClient(context).startScan()
+                        .addOnSuccessListener { barcode -> barcode.rawValue?.let { text = it } }
+                }, modifier = Modifier.weight(1f)) { Text("Сканировать QR", color = Accent, fontSize = 11.sp) }
+            }
+        } },
+        confirmButton = { TextButton(onClick={onImport(text)}) { Text("Импортировать", color=Accent) } },
+        dismissButton = { TextButton(onClick=onDismiss) { Text("Отмена", color=Muted) } })
+}
+@Composable private fun SubscriptionDialog(
+    loading: Boolean,
+    error: String?,
+    initialUrl: String,
+    onDismiss: () -> Unit,
+    onAdd: (String, String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf(initialUrl) }
+    val context = LocalContext.current
+    LaunchedEffect(initialUrl) { if (initialUrl.isNotBlank()) url = initialUrl }
+    AlertDialog(
+        onDismissRequest = { if (!loading) onDismiss() },
+        containerColor = Surface,
+        title = { Text("Новая подписка", color = White) },
+        text = {
+            Column {
+                OutlinedTextField(value = name, onValueChange = { name = it },
+                    label = { Text("Название (необязательно)") }, singleLine = true,
+                    enabled = !loading, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(value = url, onValueChange = { url = it },
+                    label = { Text("URL подписки") }, singleLine = true,
+                    enabled = !loading, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { readClipboard(context)?.let { url = it.trim() } }, enabled = !loading,
+                        modifier = Modifier.weight(1f)) { Text("Из буфера", color = Accent, fontSize = 11.sp) }
+                    OutlinedButton(onClick = {
+                        GmsBarcodeScanning.getClient(context).startScan()
+                            .addOnSuccessListener { barcode -> barcode.rawValue?.let { url = it } }
+                    }, enabled = !loading, modifier = Modifier.weight(1f)) {
+                        Text("Сканировать QR", color = Accent, fontSize = 11.sp)
+                    }
+                }
+                if (loading) {
+                    Spacer(Modifier.height(16.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Accent)
+                        Text("Получаем подписку и разбираем конфигурации…", color = Muted, fontSize = 12.sp)
+                    }
+                }
+                if (!error.isNullOrBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(error, color = Color(0xFFFF8A80), fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onAdd(name, url.trim()) }, enabled = url.trim().startsWith("http") && !loading) {
+                if (loading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Accent)
+                else Text("Загрузить", color = Accent)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !loading) { Text("Отмена", color = Muted) } }
+    )
+}
+
+private fun readClipboard(context: Context): String? = runCatching {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    if (!clipboard.hasPrimaryClip()) null else clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+}.getOrNull()?.takeIf { it.isNotBlank() }
+
+private fun downloadSubscription(address: String): SubscriptionResponse {
+    val connection = (URL(address).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 15000
+        readTimeout = 25000
+        instanceFollowRedirects = true
+        requestMethod = "GET"
+        setRequestProperty("User-Agent", "Helium-Android/0.8")
+        setRequestProperty("Accept", "application/json, text/plain, */*")
+    }
+    try {
+        val code = connection.responseCode
+        if (code !in 200..299) throw IllegalStateException("Сервер подписки ответил HTTP $code")
+        val stream = connection.inputStream
+        val bytes = stream.use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                total += n
+                if (total > 2 * 1024 * 1024) throw IllegalStateException("Ответ подписки больше 2 МБ")
+                out.write(buffer, 0, n)
+            }
+            out.toByteArray()
+        }
+        val body = String(bytes, Charsets.UTF_8).trim().also {
+            if (it.isBlank()) throw IllegalStateException("Сервер вернул пустую подписку")
+        }
+        // 3x-ui / Xray subscription metadata is commonly exposed in HTTP headers.
+        val info = connection.getHeaderField("subscription-userinfo").orEmpty()
+        fun infoValue(key: String): Long? = Regex("(?:^|[;\\s])${key}=(\\d+)", RegexOption.IGNORE_CASE)
+            .find(info)?.groupValues?.getOrNull(1)?.toLongOrNull()
+        fun header(vararg names: String): String? = names.firstNotNullOfOrNull { name ->
+            connection.getHeaderField(name)?.trim()?.takeIf { it.isNotBlank() }
+        }
+        return SubscriptionResponse(
+            body = body,
+            uploadBytes = infoValue("upload"),
+            downloadBytes = infoValue("download"),
+            totalBytes = infoValue("total"),
+            expireAt = infoValue("expire"),
+            webPageUrl = header("profile-web-page-url", "profile-web-page", "web-page-url"),
+            supportUrl = header("support-url", "profile-support-url")
+        )
+    } finally { connection.disconnect() }
+}
+
+private fun formatBytes(value: Long): String {
+    if (value < 0L) return "—"
+    val units = listOf("Б", "КБ", "МБ", "ГБ", "ТБ")
+    var amount = value.toDouble()
+    var index = 0
+    while (amount >= 1024.0 && index < units.lastIndex) { amount /= 1024.0; index++ }
+    return String.format(java.util.Locale.getDefault(), if (index == 0) "%.0f %s" else "%.2f %s", amount, units[index])
+}
+
+private fun formatExpiry(epochSeconds: Long): String {
+    return runCatching {
+        java.text.SimpleDateFormat("dd.MM.yyyy", java.util.Locale.getDefault())
+            .format(java.util.Date(epochSeconds * 1000L))
+    }.getOrDefault("—")
+}
+
+private fun openExternalUrl(context: Context, value: String) {
+    runCatching {
+        val uri = android.net.Uri.parse(value)
+        val intent = Intent(Intent.ACTION_VIEW, uri)
+        context.startActivity(intent)
+    }
+}
+
+private fun subscriptionFormatHint(url: String, payload: String): String {
+    val path = runCatching { URL(url).path.lowercase() }.getOrDefault("")
+    return when {
+        payload.contains("<html", true) -> "3x-ui вернула HTML-страницу вместо подписки. Проверьте URL и используйте адрес сервера подписок."
+        path.contains("/sub/") && !path.contains("/json/") -> "Похоже, это стандартная 3x-ui подписка /sub/. Для JSON-формата нужен отдельный JSON URL из настроек подписки 3x-ui (обычно /json/ или настроенный subJsonPath)."
+        payload.startsWith("{") || payload.startsWith("[") -> "JSON получен, но структура не распознана как Xray/3x-ui. Нужен пример ответа без UUID, ключей и доменов."
+        else -> "Не удалось найти поддерживаемые конфигурации. Проверьте, что ссылка ведёт на endpoint подписки 3x-ui, а не на веб-панель."
+    }
+}
+
+private fun parsePayload(payload: String, sourceId: String?, subscription: Boolean): List<Profile> {
+    val trimmed = payload.trim().removePrefix("\uFEFF")
+    val decodedCandidates = linkedSetOf(trimmed)
+    // 3x-ui standard subscriptions are commonly Base64-encoded URI lists.
+    if (!trimmed.startsWith("{") && !trimmed.startsWith("[") && !trimmed.startsWith("<")) {
+        val compact = trimmed.replace(Regex("\\s"), "")
+        runCatching { String(Base64.decode(compact, Base64.DEFAULT), Charsets.UTF_8).trim() }
+            .getOrNull()?.takeIf { it.isNotBlank() }?.let(decodedCandidates::add)
+        runCatching { String(Base64.decode(compact, Base64.URL_SAFE or Base64.NO_WRAP), Charsets.UTF_8).trim() }
+            .getOrNull()?.takeIf { it.isNotBlank() }?.let(decodedCandidates::add)
+    }
+
+    for (candidate in decodedCandidates) {
+        val jsonProfiles = parseXrayJson(candidate, sourceId, subscription)
+        // Do not collapse profiles by host/name: one 3x-ui node can have
+        // multiple independent inbounds with different ports, transports,
+        // TLS/Reality, UUIDs and flow settings. Only byte-identical payloads
+        // are safe to treat as duplicates.
+        if (jsonProfiles.isNotEmpty()) return jsonProfiles.distinctBy { it.engineConfig ?: it.raw }
+        val uriProfiles = parseUriList(candidate, sourceId, subscription)
+        if (uriProfiles.isNotEmpty()) return uriProfiles.distinctBy { it.raw }
+    }
+    return emptyList()
+}
+
+private fun parseUriList(text: String, sourceId: String?, subscription: Boolean): List<Profile> =
+    text.lines().mapNotNull { rawLine ->
+        val line = rawLine.trim().removePrefix("\uFEFF")
+        if (line.isBlank() || line.startsWith("#") || !line.contains("://")) return@mapNotNull null
+        val scheme = line.substringBefore("://").lowercase()
+        val protocol = when (scheme) {
+            "vless" -> "VLESS"; "vmess" -> "VMess"; "trojan" -> "Trojan"
+            "ss" -> "Shadowsocks"; "hy2", "hysteria2" -> "Hysteria2"
+            "tuic" -> "TUIC"; "wireguard" -> "WireGuard"; "mtproto" -> "MTProto"
+            "socks", "socks5" -> "SOCKS"; "http", "https" -> "HTTP"
+            else -> return@mapNotNull null
+        }
+        val uri = runCatching { java.net.URI(line) }.getOrNull()
+        val host = uri?.host ?: line.substringAfter("@").substringBefore(":").takeIf { it.isNotBlank() }
+        val fragment = runCatching { java.net.URLDecoder.decode(uri?.rawFragment ?: "", "UTF-8") }.getOrNull()
+        Profile(name = fragment?.takeIf { it.isNotBlank() } ?: host ?: "$protocol profile",
+            address = host ?: protocol, protocol = protocol, raw = line,
+            sourceId = sourceId, isSubscription = subscription)
+    }
+
+/** Parses the Xray JSON emitted by the 3x-ui JSON subscription endpoint. */
+private fun parseXrayJson(text: String, sourceId: String?, subscription: Boolean): List<Profile> {
+    val root = runCatching {
+        when (text.trim().firstOrNull()) {
+            '{' -> org.json.JSONObject(text)
+            '[' -> org.json.JSONArray(text)
+            else -> null
+        }
+    }.getOrNull() ?: return emptyList()
+    val result = mutableListOf<Profile>()
+    val supported = setOf("vless", "vmess", "trojan", "shadowsocks", "socks", "http", "wireguard", "freedom", "blackhole", "dns")
+
+    fun cleanRemarks(value: String?): String? = value
+        ?.replace(Regex("[\\p{Cc}&&[^\\n\\t]]"), "")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+
+    fun profileFrom(outbound: org.json.JSONObject, owner: org.json.JSONObject?, inheritedRemarks: String?) {
+        val protocolRaw = outbound.optString("protocol").lowercase()
+        if (protocolRaw !in supported) return
+        val protocol = when (protocolRaw) {
+            "vless" -> "VLESS"; "vmess" -> "VMess"; "trojan" -> "Trojan"
+            "shadowsocks" -> "Shadowsocks"; "socks" -> "SOCKS"; "http" -> "HTTP"
+            "wireguard" -> "WireGuard"; "freedom" -> "Direct"; "blackhole" -> "Block"; "dns" -> "DNS"
+            else -> return
+        }
+        if (protocol in setOf("Direct", "Block", "DNS")) return
+        val settings = outbound.optJSONObject("settings") ?: org.json.JSONObject()
+        val host = findAddress(settings) ?: findAddress(outbound) ?: "Неизвестный адрес"
+        val tag = outbound.optString("tag").takeIf { it.isNotBlank() }
+        val name = cleanRemarks(owner?.opt("remarks") as? String)
+            ?: cleanRemarks(inheritedRemarks)
+            ?: cleanRemarks(outbound.opt("remarks") as? String)
+            ?: tag
+            ?: "$protocol · $host"
+
+        // Keep the full parent Xray document (routing, DNS, policy and other settings),
+        // but isolate this profile's outbound and retain auxiliary direct/block outbounds.
+        val engineConfig = runCatching {
+            val config = if (owner != null) org.json.JSONObject(owner.toString()) else org.json.JSONObject()
+            val original = owner?.optJSONArray("outbounds") ?: org.json.JSONArray().put(outbound)
+            val selected = org.json.JSONArray().put(outbound)
+            for (i in 0 until original.length()) {
+                val candidate = original.optJSONObject(i) ?: continue
+                if (candidate === outbound) continue
+                val p = candidate.optString("protocol").lowercase()
+                if (p in setOf("freedom", "blackhole", "dns", "loopback")) selected.put(candidate)
+            }
+            if (selected.length() == 1) selected.put(org.json.JSONObject().put("protocol", "freedom").put("tag", "direct"))
+            config.put("outbounds", selected)
+            config.remove("inbounds") // replaced by the app-owned TUN inbound at connect time
+            config.toString()
+        }.getOrNull()
+        result += Profile(
+            name = name, address = host, protocol = protocol, raw = outbound.toString(),
+            sourceId = sourceId, isSubscription = subscription, engineConfig = engineConfig
+        )
+    }
+
+    fun walk(value: Any?, inheritedRemarks: String? = null) {
+        when (value) {
+            is org.json.JSONObject -> {
+                val remarks = cleanRemarks(value.opt("remarks") as? String) ?: inheritedRemarks
+                val outbounds = value.optJSONArray("outbounds")
+                if (outbounds != null) {
+                    for (i in 0 until outbounds.length()) {
+                        val outbound = outbounds.optJSONObject(i) ?: continue
+                        profileFrom(outbound, value, remarks)
+                    }
+                    val keys = value.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        if (key != "outbounds") walk(value.opt(key), remarks)
+                    }
+                } else if (value.has("protocol") && value.has("settings")) {
+                    profileFrom(value, null, remarks)
+                } else {
+                    val keys = value.keys()
+                    while (keys.hasNext()) walk(value.opt(keys.next()), remarks)
+                }
+            }
+            is org.json.JSONArray -> for (i in 0 until value.length()) walk(value.opt(i), inheritedRemarks)
+        }
+    }
+    walk(root)
+    return result.distinctBy { it.engineConfig ?: it.raw }
+}
+
+
+private fun remarksFromXrayConfig(raw: String): String? = runCatching {
+    val root = org.json.JSONObject(raw)
+    root.opt("remarks") as? String
+}.getOrNull()?.replace(Regex("[\\p{Cc}&&[^\\n\\t]]"), "")?.trim()
+    ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+
+private fun findAddress(value: org.json.JSONObject): String? {
+    val keys = listOf("vnext", "servers", "endpoints", "peers")
+    for (key in keys) {
+        val array = value.optJSONArray(key) ?: continue
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val address = item.optString("address").takeIf { it.isNotBlank() }
+                ?: item.optString("host").takeIf { it.isNotBlank() }
+            if (address != null) return address
+        }
+    }
+    return value.optString("address").takeIf { it.isNotBlank() }
+        ?: value.optString("server").takeIf { it.isNotBlank() }
+}
