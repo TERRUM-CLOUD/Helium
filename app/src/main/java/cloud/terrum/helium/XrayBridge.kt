@@ -136,7 +136,12 @@ internal object XrayBridge {
 }
 
 internal object XrayConfigFactory {
-    fun forTunnel(raw: String, engineConfig: String?, tunFd: Int, assetDir: String): String {
+    fun forTunnel(
+        raw: String, engineConfig: String?, tunFd: Int, assetDir: String,
+        muxEnabled: Boolean = false, muxConcurrency: Int = 8,
+        xudpConcurrency: Int = 16, xudpProxyUDP443: String = "reject",
+        tcpFastOpen: Boolean = false
+    ): String {
         val config = if (!engineConfig.isNullOrBlank()) {
             runCatching { JSONObject(engineConfig) }.getOrElse { throw IllegalArgumentException("Сохранённая Xray-конфигурация повреждена: ${it.message}") }
         } else {
@@ -156,6 +161,32 @@ internal object XrayConfigFactory {
         val outbounds = config.optJSONArray("outbounds")
             ?: throw IllegalArgumentException("В Xray JSON отсутствует массив outbounds")
         if (outbounds.length() == 0) throw IllegalArgumentException("В профиле нет исходящего подключения")
+
+        // Apply the user's global MUX policy to proxy outbounds only.
+        // Direct/block/DNS outbounds must not be multiplexed.
+        val concurrency = muxConcurrency.coerceIn(1, 128)
+        val xudp = xudpConcurrency.coerceIn(1, 128)
+        val udp443 = xudpProxyUDP443.takeIf { it in setOf("reject", "allow", "skip") } ?: "reject"
+        for (i in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(i) ?: continue
+            val protocol = outbound.optString("protocol").lowercase()
+            if (protocol in setOf("freedom", "blackhole", "dns", "loopback")) continue
+            if (muxEnabled) {
+                outbound.put("mux", JSONObject()
+                    .put("enabled", true)
+                    .put("concurrency", concurrency)
+                    .put("xudpConcurrency", xudp)
+                    .put("xudpProxyUDP443", udp443))
+            } else {
+                outbound.remove("mux")
+            }
+            val streamSettings = outbound.optJSONObject("streamSettings")
+            if (streamSettings != null) {
+                val sockopt = streamSettings.optJSONObject("sockopt") ?: JSONObject()
+                sockopt.put("tcpFastOpen", tcpFastOpen)
+                streamSettings.put("sockopt", sockopt)
+            }
+        }
 
         config.put("inbounds", org.json.JSONArray().put(
             JSONObject()

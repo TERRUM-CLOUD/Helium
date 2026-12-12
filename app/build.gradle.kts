@@ -13,8 +13,8 @@ android {
         applicationId = "cloud.terrum.helium"
         minSdk = 24
         targetSdk = 37
-        versionCode = 18
-        versionName = "0.10.0-beta"
+        versionCode = 21
+        versionName = "0.10.2.1-beta"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -45,6 +45,7 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("com.google.zxing:core:3.5.3")
     testImplementation(libs.junit)

@@ -24,6 +24,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
@@ -63,6 +64,14 @@ import androidx.compose.ui.text.style.TextAlign
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.PI
 
 /** Dark/light switch. Colors below read this state, so changing it recomposes the whole UI. */
 internal object HeliumPalette { var dark by mutableStateOf(true) }
@@ -81,6 +90,17 @@ private val PowerOffBorder: Color get() = c(0xFF3A3A3A, 0xFF1A1E24)
 private val PowerOnBorder: Color get() = c(0xFFFFFFFF, 0xFFCDD3DA)
 private val PowerOffText: Color get() = c(0xFF8A8A8A, 0xFFC5CBD3)
 private val PowerOnText: Color get() = c(0xFF101010, 0xFFFFFFFF)
+
+/**
+ * Lightweight glass surface.
+ *
+ * Uses a translucent fill and border instead of GPU backdrop capture.
+ * This keeps the glass appearance without the RenderNode recursion seen
+ * on affected Android GPU/render pipelines.
+ */
+private fun Modifier.liquidGlass(shape: Shape): Modifier =
+    this.background(c(0xD915191F, 0xD9FFFFFF), shape)
+        .border(1.dp, c(0x55FFFFFF, 0x66818A96), shape)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -324,6 +344,10 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                 } else {
                     vpnState = intent?.getStringExtra(HeliumVpnService.EXTRA_STATE) ?: vpnState
                     vpnMessage = intent?.getStringExtra(HeliumVpnService.EXTRA_MESSAGE).orEmpty()
+                    intent?.getStringExtra(HeliumVpnService.EXTRA_PROFILE_ID)?.takeIf { it.isNotBlank() }?.let { id ->
+                        selectedProfile = id
+                        store.saveSelectedProfileId(id)
+                    }
                 }
             }
         }
@@ -376,33 +400,7 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
     }
 
     Surface(Modifier.fillMaxSize(), color = Bg) {
-        Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.size(40.dp).background(c(0xFF171717, 0xFFF4F6F8), RoundedCornerShape(11.dp)).border(1.dp, c(0xFF555555, 0xFFB5BCC5), RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("²", color = White, fontSize = 8.sp, lineHeight = 8.sp, modifier = Modifier.align(Alignment.Start))
-                            Text("He", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold, lineHeight = 19.sp)
-                        }
-                    }
-                    Column {
-                        Text("HELIUM", fontSize = 22.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp, color = White)
-                        Text("PRIVATE NETWORK", fontSize = 9.sp, letterSpacing = 2.sp, color = Muted)
-                    }
-                }
-                Row(Modifier.background(Surface, RoundedCornerShape(22.dp)).padding(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    listOf(false to "MIN", true to "PRO").forEach { (isPro, label) ->
-                        TextButton(onClick = { proMode = isPro; context.getSharedPreferences("helium_store", Context.MODE_PRIVATE).edit().putBoolean("pro_mode", isPro).apply() },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
-                            Text(label, color = if (proMode == isPro) White else Muted, fontSize = 10.sp, fontWeight = if (proMode == isPro) FontWeight.Bold else FontWeight.Normal)
-                        }
-                    }
-                }
-            }
-            Box(Modifier.weight(1f)) {
+        Box(Modifier.fillMaxSize()) {
                 HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
                 when (page) {
                     0 -> HomeScreen(
@@ -438,6 +436,7 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                                         val best = profiles[bestIndex]
                                         selectedProfile = best.id; store.saveSelectedProfileId(best.id)
                                         context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE).edit()
+                                            .putBoolean("auto_fastest_enabled", true)
                                             .putString("selected_profile_id", best.id).putString("selected_profile_raw", best.raw)
                                             .putString("selected_profile_engine", best.engineConfig ?: "").putString("selected_profile_name", best.name).apply()
                                         homePingText = "Самый быстрый: ${best.name} · ${results[bestIndex].delayMs} мс. Подключаемся…"
@@ -477,7 +476,15 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                                 }
                             }
                         },
-                        onSelect = { selectedProfile = it; store.saveSelectedProfileId(it) },
+                        onSelect = {
+                            val chosen = profiles.firstOrNull { profile -> profile.id == it }
+                            selectedProfile = it
+                            store.saveSelectedProfileId(it)
+                            // Manual selection disables auto-fastest and restarts the live tunnel on the chosen profile.
+                            context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE).edit()
+                                .putBoolean("auto_fastest_enabled", false).apply()
+                            if (vpnState == "CONNECTED" && chosen != null) requestVpnConnection(chosen)
+                        },
                         onImport = { showImport = true },
                         onSubscribe = { showSubscription = true },
                         onDelete = { id ->
@@ -500,6 +507,7 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                         onConnectProfile = { profile ->
                             selectedProfile = profile.id
                             store.saveSelectedProfileId(profile.id)
+                            context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE).edit().putBoolean("auto_fastest_enabled", false).apply()
                             requestVpnConnection(profile)
                         },
                         onTestSubscription = { sub ->
@@ -568,16 +576,44 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                     )
                 }
                 }
+            Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(horizontal = 22.dp, vertical = 10.dp).liquidGlass(RoundedCornerShape(24.dp)).padding(horizontal = 10.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(
+                        modifier = Modifier.size(40.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text("²", color = White, fontSize = 8.sp, lineHeight = 8.sp, modifier = Modifier.align(Alignment.Start))
+                        Text("He", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold, lineHeight = 19.sp)
+                    }
+                    Column {
+                        Text("HELIUM", fontSize = 22.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp, color = White)
+                        Text("PRIVATE NETWORK", fontSize = 9.sp, letterSpacing = 2.sp, color = Muted)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    listOf(false to "MIN", true to "PRO").forEach { (isPro, label) ->
+                        TextButton(onClick = { proMode = isPro; context.getSharedPreferences("helium_store", Context.MODE_PRIVATE).edit().putBoolean("pro_mode", isPro).apply() },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)) {
+                            Text(label, color = if (proMode == isPro) White else Muted, fontSize = 10.sp, fontWeight = if (proMode == isPro) FontWeight.Bold else FontWeight.Normal)
+                        }
+                    }
+                }
             }
             Row(
-                Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp).height(68.dp)
+                    .liquidGlass(RoundedCornerShape(percent = 50)).padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 listOf("Главная", "Профили", "Настройки").forEachIndexed { index, label ->
                     val active = pagerState.currentPage == index
                     Column(
-                        Modifier.weight(1f).clip(RoundedCornerShape(17.dp))
+                        Modifier.weight(1f).clip(RoundedCornerShape(percent = 50))
                             .background(if (active) c(0xFF30353D, 0xFFDDE1E7) else Color.Transparent)
                             .clickable { selectedTab = index }.padding(vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
@@ -590,7 +626,6 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
             }
         }
     }
-
     if (showImport) {
         ImportDialog(onDismiss = { showImport = false }, onImport = { input ->
             val value = input.trim()
@@ -692,27 +727,49 @@ fun HomeScreen(
     val powerText by animateColorAsState(if (connected) PowerOnText else PowerOffText, tween(400), label = "powerText")
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 4.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 94.dp, bottom = 104.dp, start = 20.dp, end = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Spacer(Modifier.height(10.dp))
 
         Column(
-            Modifier.fillMaxWidth()
-                .background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        listOf(c(0xFF202020, 0xFFECEFF3), c(0xFF171717, 0xFFF4F6F8), c(0xFF111111, 0xFFEEF0F3))
-                    ),
-                    RoundedCornerShape(30.dp)
-                )
-                .border(1.dp, c(0xFF3A3A3A, 0xFFCDD2D8), RoundedCornerShape(30.dp))
-                .padding(horizontal = 20.dp, vertical = 22.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            val orbitTransition = rememberInfiniteTransition(label = "heliumElectrons")
+            val orbitAngle by orbitTransition.animateFloat(
+                initialValue = 0f, targetValue = 360f,
+                animationSpec = infiniteRepeatable(tween(5200, easing = LinearEasing), RepeatMode.Restart),
+                label = "electronOrbit"
+            )
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(188.dp)) {
-                Box(Modifier.size(176.dp).border(1.dp, Accent.copy(alpha = if (connected) .55f else .24f), CircleShape))
-                Box(Modifier.size(150.dp).border(1.dp, c(0xFF454545, 0xFFC6CCD3), CircleShape))
-                if (busy) CircularProgressIndicator(Modifier.size(150.dp), color = Muted, strokeWidth = 2.dp)
+                if (connected) {
+                    androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val rx = size.width * .42f
+                        val ry = size.height * .17f
+                        listOf(0f, 60f, 120f).forEach { tilt ->
+                            rotate(tilt, center) {
+                                drawOval(
+                                    color = Accent.copy(alpha = .30f),
+                                    topLeft = Offset(center.x - rx, center.y - ry),
+                                    size = Size(rx * 2f, ry * 2f),
+                                    style = Stroke(width = 1.dp.toPx())
+                                )
+                                val radians = (orbitAngle + tilt * 1.7f) * (PI / 180.0)
+                                drawCircle(
+                                    color = Accent,
+                                    radius = 3.2.dp.toPx(),
+                                    center = Offset(
+                                        center.x + cos(radians).toFloat() * rx,
+                                        center.y + sin(radians).toFloat() * ry
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                if (busy) CircularProgressIndicator(Modifier.size(142.dp), color = Muted, strokeWidth = 2.dp)
                 Box(
                     Modifier.size(118.dp)
                         .background(powerFill, CircleShape)
@@ -722,7 +779,7 @@ fun HomeScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("²", color = powerText.copy(alpha = .75f), fontSize = 10.sp, lineHeight = 10.sp, modifier = Modifier.align(Alignment.Start))
+                        Text("²", color = powerText.copy(alpha = .82f), fontSize = 14.sp, lineHeight = 14.sp, modifier = Modifier.align(Alignment.Start))
                         Text("He", color = powerText, fontSize = 37.sp, fontWeight = FontWeight.Bold, lineHeight = 40.sp, letterSpacing = (-2).sp)
                     }
                 }
@@ -744,7 +801,7 @@ fun HomeScreen(
             )
             Spacer(Modifier.height(16.dp))
             Row(
-                Modifier.fillMaxWidth().background(c(0xFF202020, 0xFFECEFF3), RoundedCornerShape(16.dp))
+                Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(16.dp))
                     .clickable(onClick = onChoose).padding(horizontal = 14.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -909,7 +966,7 @@ private fun ProfilesScreen(
     }
     val activeFilters = listOf(protocolFilter != "Все", transportFilter != "Все", availabilityFilter != "Все", searchText.isNotBlank()).count { it }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 18.dp)) {
+    Column(Modifier.fillMaxSize().padding(top = 92.dp).padding(horizontal = 18.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Профили", color = White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
@@ -1003,7 +1060,7 @@ private fun ProfilesScreen(
         }
 
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (proMode) 8.dp else 5.dp),
-            contentPadding = PaddingValues(top = 10.dp, bottom = 18.dp)) {
+            contentPadding = PaddingValues(top = 10.dp, bottom = 112.dp)) {
             if (subscriptions.isNotEmpty()) {
                 item { SectionLabel("ПОДПИСКИ", "${subscriptions.size}") }
                 items(subscriptions, key = { "sub-${it.id}" }) { sub ->
@@ -1095,8 +1152,15 @@ private fun ProfilesScreen(
                             )
                         }
                         if (proMode) {
-                            Text(if (isExpanded) "⌃" else "⌄", color = Muted, fontSize = 17.sp,
-                                modifier = Modifier.clickable { expandedProfile = if (isExpanded) null else profile.id }.padding(horizontal = 5.dp))
+                            Box(
+                                Modifier.clip(RoundedCornerShape(9.dp))
+                                    .background(Surface2)
+                                    .clickable { expandedProfile = if (isExpanded) null else profile.id }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp)
+                            ) {
+                                Text(if (isExpanded) "СВЕРНУТЬ −" else "ДЕТАЛИ +", color = Muted,
+                                    fontSize = 8.sp, fontWeight = FontWeight.SemiBold, letterSpacing = .3.sp)
+                            }
                         }
                         Box {
                             IconAction("⋮", "Действия сервера", onClick = { menuTarget = profile })
@@ -1467,9 +1531,26 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
     var routingMode by remember { mutableStateOf(vpnPrefs.getString("routing_mode", "all") ?: "all") }
     var routingApps by remember { mutableStateOf(vpnPrefs.getStringSet("routing_apps", emptySet())?.toSet() ?: emptySet()) }
     var showAppPicker by remember { mutableStateOf(false) }
+    var muxEnabled by remember { mutableStateOf(vpnPrefs.getBoolean("mux_enabled", false)) }
+    var muxConcurrency by remember { mutableIntStateOf(vpnPrefs.getInt("mux_concurrency", 8).coerceIn(1, 128)) }
+    var xudpConcurrency by remember { mutableIntStateOf(vpnPrefs.getInt("xudp_concurrency", 16).coerceIn(1, 128)) }
+    var muxUdp443 by remember { mutableStateOf(vpnPrefs.getString("mux_udp443", "reject") ?: "reject") }
+    var tcpFastOpen by remember { mutableStateOf(vpnPrefs.getBoolean("tcp_fast_open", false)) }
+    var autoFastestEnabled by remember { mutableStateOf(vpnPrefs.getBoolean("auto_fastest_enabled", false)) }
+    var autoFastestInterval by remember { mutableIntStateOf(vpnPrefs.getInt("auto_fastest_interval_minutes", 5).coerceIn(1, 30)) }
+    LaunchedEffect(connectionState) {
+        autoFastestEnabled = vpnPrefs.getBoolean("auto_fastest_enabled", false)
+        autoFastestInterval = vpnPrefs.getInt("auto_fastest_interval_minutes", 5).coerceIn(1, 30)
+    }
+    val updateScope = rememberCoroutineScope()
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableIntStateOf(0) }
+    var updateMessage by remember { mutableStateOf("Проверяйте новые APK прямо из приложения.") }
+    var latestRelease by remember { mutableStateOf<AppRelease?>(null) }
+    var updateAvailable by remember { mutableStateOf(false) }
     val versionName = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "—" }
     val vpnActive = connectionState == "CONNECTED" || connectionState == "CONNECTING"
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 96.dp, bottom = 112.dp, start = 20.dp, end = 20.dp)) {
         Text("Настройки", color = White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
         Text("Управление Helium и системным VPN", color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(20.dp))
@@ -1497,6 +1578,7 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
         }
         Spacer(Modifier.height(18.dp))
         SettingsSection("МАРШРУТИЗАЦИЯ ПО ПРИЛОЖЕНИЯМ") {
+            Text("Сейчас Android-туннель Helium использует один активный профиль для всех приложений, попавших в VPN. Разные профили для Telegram, браузера и других приложений требуют отдельного UID-aware TUN-движка; текущий Xray TUN этого не предоставляет.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp, modifier = Modifier.padding(top = 8.dp))
             Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
                 Text("Какие приложения идут через VPN", color = White, fontWeight = FontWeight.Medium)
                 Text(
@@ -1533,6 +1615,132 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
             }
         }
         Spacer(Modifier.height(18.dp))
+        SettingsSection("АВТОВЫБОР СЕРВЕРА") {
+            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Автоматически выбирать быстрый сервер", color = White, fontWeight = FontWeight.Medium)
+                    Text("Периодически измерять задержку и переключаться, если другой сервер заметно быстрее.", color = Muted, fontSize = 11.sp)
+                }
+                Switch(checked = autoFastestEnabled, onCheckedChange = { enabled ->
+                    autoFastestEnabled = enabled
+                    vpnPrefs.edit().putBoolean("auto_fastest_enabled", enabled).apply()
+                    if (vpnActive) {
+                        runCatching {
+                            context.startService(Intent(context, HeliumVpnService::class.java).setAction(HeliumVpnService.ACTION_CONFIGURE_FASTEST))
+                        }
+                    }
+                })
+            }
+            if (autoFastestEnabled) {
+                HorizontalDivider(color = Surface2)
+                Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+                    Text("Интервал проверки", color = White, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(8.dp))
+                    SegmentedChoice(
+                        options = listOf("1" to "1 мин", "3" to "3 мин", "5" to "5 мин", "10" to "10 мин"),
+                        selected = autoFastestInterval.toString(),
+                        onSelect = { value ->
+                            autoFastestInterval = value.toIntOrNull() ?: 5
+                            vpnPrefs.edit().putInt("auto_fastest_interval_minutes", autoFastestInterval).apply()
+                            if (vpnActive) runCatching {
+                                context.startService(Intent(context, HeliumVpnService::class.java).setAction(HeliumVpnService.ACTION_CONFIGURE_FASTEST))
+                            }
+                        }
+                    )
+                    Text("Проверяется ping, а не пропускная способность. Переключение происходит только при заметном выигрыше, чтобы избежать частых переключений.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp, modifier = Modifier.padding(top = 8.dp))
+                }
+            }
+            if (vpnActive) Text("Настройка действует для текущего соединения.", color = Muted, fontSize = 10.sp, modifier = Modifier.padding(bottom = 8.dp))
+        }
+        Spacer(Modifier.height(18.dp))
+        SettingsSection("ПАРАМЕТРЫ ПОДКЛЮЧЕНИЯ") {
+            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("MUX", color = White, fontWeight = FontWeight.Medium)
+                    Text("Объединять несколько потоков в одно соединение", color = Muted, fontSize = 11.sp)
+                }
+                Switch(
+                    checked = muxEnabled,
+                    onCheckedChange = {
+                        muxEnabled = it
+                        vpnPrefs.edit().putBoolean("mux_enabled", it).apply()
+                    }
+                )
+            }
+            if (muxEnabled) {
+                HorizontalDivider(color = Surface2)
+                Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Concurrency", color = White, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text(muxConcurrency.toString(), color = Accent, fontWeight = FontWeight.SemiBold)
+                    }
+                    Slider(
+                        value = muxConcurrency.toFloat(),
+                        onValueChange = { value ->
+                            muxConcurrency = value.toInt().coerceIn(1, 128)
+                            vpnPrefs.edit().putInt("mux_concurrency", muxConcurrency).apply()
+                        },
+                        valueRange = 1f..128f,
+                        steps = 126
+                    )
+                    Text("Количество одновременных TCP-потоков на одном соединении.", color = Muted, fontSize = 10.sp)
+                }
+                HorizontalDivider(color = Surface2)
+                Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("XUDP concurrency", color = White, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                        Text(xudpConcurrency.toString(), color = Accent, fontWeight = FontWeight.SemiBold)
+                    }
+                    Slider(
+                        value = xudpConcurrency.toFloat(),
+                        onValueChange = { value ->
+                            xudpConcurrency = value.toInt().coerceIn(1, 128)
+                            vpnPrefs.edit().putInt("xudp_concurrency", xudpConcurrency).apply()
+                        },
+                        valueRange = 1f..128f,
+                        steps = 126
+                    )
+                    Text("Лимит параллельных XUDP-потоков.", color = Muted, fontSize = 10.sp)
+                }
+                HorizontalDivider(color = Surface2)
+                Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                    Text("UDP через прокси на порту 443", color = White, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(8.dp))
+                    SegmentedChoice(
+                        options = listOf("reject" to "Отклонять", "allow" to "Разрешать", "skip" to "Пропускать"),
+                        selected = muxUdp443,
+                        onSelect = {
+                            muxUdp443 = it
+                            vpnPrefs.edit().putString("mux_udp443", it).apply()
+                        }
+                    )
+                }
+            }
+            HorizontalDivider(color = Surface2)
+            Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("TCP Fast Open", color = White, fontWeight = FontWeight.Medium)
+                    Text("Сокращает задержку установления TCP-соединения, если поддерживается сетью.", color = Muted, fontSize = 10.sp)
+                }
+                Switch(
+                    checked = tcpFastOpen,
+                    onCheckedChange = {
+                        tcpFastOpen = it
+                        vpnPrefs.edit().putBoolean("tcp_fast_open", it).apply()
+                    }
+                )
+            }
+            Text(
+                "Настройки применяются при следующем подключении. MUX может помочь при множестве коротких запросов, но ухудшить скорость больших загрузок и тестов.",
+                color = Muted, fontSize = 10.sp, lineHeight = 14.sp,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        }
+        if (vpnActive) {
+            Text("Параметры MUX изменятся после переподключения.", color = Muted, fontSize = 10.sp,
+                modifier = Modifier.padding(top = 6.dp))
+        }
+        Spacer(Modifier.height(18.dp))
         SettingsSection("VPN И БЕЗОПАСНОСТЬ") {
             SettingsAction("Системные настройки VPN", "Всегда включённый VPN и блокировка без VPN", "Открыть") {
                 runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -1551,6 +1759,89 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
             SettingsRow("Подключено подписок", subscriptionCount.toString())
             SettingsRow("Метаданные", "Трафик, срок действия, баннеры, объявления, ссылки и интервал обновления")
             SettingsRow("Обновление", "Вручную из вкладки Профили")
+        }
+        Spacer(Modifier.height(18.dp))
+        SettingsSection("ОБНОВЛЕНИЯ") {
+            Text(updateMessage, color = Muted, fontSize = 11.sp, lineHeight = 15.sp,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+            if (updateBusy && updateProgress > 0) {
+                LinearProgressIndicator(
+                    progress = { updateProgress / 100f },
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    color = Accent,
+                    trackColor = Surface2
+                )
+                Text("Загрузка APK: $updateProgress%", color = Muted, fontSize = 10.sp)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        updateScope.launch {
+                            updateBusy = true
+                            updateMessage = "Проверяем GitHub Releases…"
+                            try {
+                                val result = AppUpdater.check(context)
+                                latestRelease = result.release
+                                updateAvailable = result.isUpdateAvailable
+                                updateMessage = when {
+                                    result.release == null -> "В релизах GitHub пока нет APK-файла."
+                                    result.isUpdateAvailable -> "Доступна версия ${result.release.tagName}. Можно скачать и установить её прямо отсюда."
+                                    else -> "Установлена актуальная версия ${result.installedVersion}."
+                                }
+                            } catch (error: Exception) {
+                                updateMessage = "Не удалось проверить обновления: ${error.message ?: error.javaClass.simpleName}"
+                            } finally {
+                                updateBusy = false
+                            }
+                        }
+                    },
+                    enabled = !updateBusy,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(13.dp)
+                ) {
+                    Text(if (updateBusy) "ПРОВЕРКА…" else "ПРОВЕРИТЬ", fontSize = 10.sp)
+                }
+                if (updateAvailable && latestRelease != null) {
+                    Button(
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
+                                val intent = Intent(
+                                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    android.net.Uri.parse("package:${context.packageName}")
+                                )
+                                context.startActivity(intent)
+                                updateMessage = "Разрешите установку неизвестных приложений для Helium, затем нажмите «Скачать и установить» ещё раз."
+                            } else {
+                                updateScope.launch {
+                                    updateBusy = true
+                                    updateProgress = 0
+                                    try {
+                                        val apk = AppUpdater.download(context, latestRelease!!) { updateProgress = it }
+                                        AppUpdater.install(context, apk)
+                                        updateMessage = "APK проверен по SHA-256. Открываем системный установщик…"
+                                    } catch (error: Exception) {
+                                        updateMessage = "Не удалось установить обновление: ${error.message ?: error.javaClass.simpleName}"
+                                    } finally {
+                                        updateBusy = false
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !updateBusy,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(13.dp)
+                    ) {
+                        Text(if (updateBusy) "ЗАГРУЗКА…" else "СКАЧАТЬ И УСТАНОВИТЬ", fontSize = 9.sp)
+                    }
+                }
+            }
+            Text("Источник: GitHub Releases · APK проверяется по SHA-256 перед запуском установщика.",
+                color = Muted, fontSize = 9.sp, modifier = Modifier.padding(top = 8.dp))
+            latestRelease?.pageUrl?.takeIf { it.isNotBlank() }?.let { releaseUrl ->
+                TextButton(onClick = { openExternalUrl(context, releaseUrl) }) {
+                    Text("Открыть страницу релиза", color = Muted, fontSize = 10.sp)
+                }
+            }
         }
         Spacer(Modifier.height(18.dp))
         SettingsSection("О HELIUM") {

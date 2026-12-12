@@ -16,6 +16,8 @@ import android.util.Log
 import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
+import org.json.JSONArray
+import kotlinx.coroutines.runBlocking
 import java.net.InetAddress
 import java.text.DecimalFormat
 
@@ -32,6 +34,7 @@ class HeliumVpnService : VpnService() {
     private val downloadHistory = mutableListOf<Float>()
     private val uploadHistory = mutableListOf<Float>()
     private var profileLabel = "Helium"
+    @Volatile private var autoFastestCheckInProgress = false
     private val statsTicker = object : Runnable {
         override fun run() {
             sampleTraffic()
@@ -66,6 +69,8 @@ class HeliumVpnService : VpnService() {
             }
             ACTION_STOP -> {
                 handler.removeCallbacks(statsTicker)
+                handler.removeCallbacks(autoFastestTicker)
+                getSharedPreferences("helium_vpn", MODE_PRIVATE).edit().putBoolean("auto_fastest_enabled", false).apply()
                 Thread {
                     stopCoreAndTun()
                     publishState("DISCONNECTED", "Соединение остановлено")
@@ -73,6 +78,7 @@ class HeliumVpnService : VpnService() {
                     stopSelf(startId)
                 }.start()
             }
+            ACTION_CONFIGURE_FASTEST -> scheduleAutoFastestCheck()
         }
         return START_NOT_STICKY
     }
@@ -99,7 +105,15 @@ class HeliumVpnService : VpnService() {
 
         val fd = tun!!.fd
         XrayBridge.registerDialerController(this)
-        val config = XrayConfigFactory.forTunnel(raw, engineConfig, fd, assetDir)
+        val vpnPrefs = getSharedPreferences("helium_vpn", MODE_PRIVATE)
+        val config = XrayConfigFactory.forTunnel(
+            raw, engineConfig, fd, assetDir,
+            muxEnabled = vpnPrefs.getBoolean("mux_enabled", false),
+            muxConcurrency = vpnPrefs.getInt("mux_concurrency", 8),
+            xudpConcurrency = vpnPrefs.getInt("xudp_concurrency", 16),
+            xudpProxyUDP443 = vpnPrefs.getString("mux_udp443", "reject") ?: "reject",
+            tcpFastOpen = vpnPrefs.getBoolean("tcp_fast_open", false)
+        )
         XrayBridge.setDns(this, XrayConfigFactory.dnsAddress(config))
         XrayBridge.invoke("runXray", JSONObject().put("xrayJson", config))
         coreStarted = true
@@ -114,7 +128,98 @@ class HeliumVpnService : VpnService() {
         updateNotification("Подключено · $profileLabel")
         handler.removeCallbacks(statsTicker)
         handler.postDelayed(statsTicker, STATS_INTERVAL_MS)
+        scheduleAutoFastestCheck()
     }
+
+    /** Periodically re-check latency while connected and switch only when improvement is material. */
+    private val autoFastestTicker = object : Runnable {
+        override fun run() {
+            val prefs = getSharedPreferences("helium_vpn", MODE_PRIVATE)
+            if (!coreStarted || !prefs.getBoolean("auto_fastest_enabled", false)) return
+            if (autoFastestCheckInProgress) {
+                scheduleAutoFastestCheck()
+                return
+            }
+            autoFastestCheckInProgress = true
+            Thread {
+                try {
+                    if (!prefs.getBoolean("auto_fastest_enabled", false)) return@Thread
+                    val profiles = loadMonitorProfiles()
+                    if (profiles.size < 2) return@Thread
+                    val assetDir = XrayGeoData.ensure(this@HeliumVpnService).absolutePath
+                    val results = runBlocking { PingClient.test(this@HeliumVpnService, profiles, assetDir, 5) }
+                    if (!prefs.getBoolean("auto_fastest_enabled", false)) return@Thread
+                    val bestIndex = results.indices
+                        .filter { results[it].success && results[it].delayMs != null }
+                        .minByOrNull { results[it].delayMs!! } ?: return@Thread
+                    val currentId = prefs.getString("selected_profile_id", null)
+                    val currentIndex = profiles.indexOfFirst { it.id == currentId }
+                    if (profiles[bestIndex].id == currentId) return@Thread
+                    val bestDelay = results[bestIndex].delayMs ?: return@Thread
+                    val currentDelay = results.getOrNull(currentIndex)?.delayMs
+                    // Avoid needless server hopping on tiny, noisy latency differences.
+                    val shouldSwitch = currentDelay?.let { bestDelay <= it - maxOf(15L, it / 5L) } ?: true
+                    if (shouldSwitch) {
+                        val best = profiles[bestIndex]
+                        val previous = profiles.getOrNull(currentIndex)
+                        fun persistProfile(profile: Profile) {
+                            prefs.edit()
+                                .putString("selected_profile_id", profile.id)
+                                .putString("selected_profile_raw", profile.raw)
+                                .putString("selected_profile_engine", profile.engineConfig ?: "")
+                                .putString("selected_profile_name", profile.name)
+                                .apply()
+                        }
+                        Log.i("HeliumVpn", "Auto-fastest: switching to ${best.name} (${bestDelay} ms)")
+                        persistProfile(best)
+                        try {
+                            startTunnel(best.raw, best.engineConfig, best.name)
+                            publishState("CONNECTED", "Автоматически выбран более быстрый сервер · ${best.name} · ${bestDelay} мс", best.id)
+                        } catch (switchError: Throwable) {
+                            Log.w("HeliumVpn", "Auto-fastest switch failed; restoring previous profile", switchError)
+                            if (previous != null) {
+                                persistProfile(previous)
+                                startTunnel(previous.raw, previous.engineConfig, previous.name)
+                                publishState("CONNECTED", "Не удалось переключиться на ${best.name}; восстановлен ${previous.name}", previous.id)
+                            } else throw switchError
+                        }
+                    }
+                } catch (error: Throwable) {
+                    Log.w("HeliumVpn", "Auto-fastest check failed", error)
+                } finally {
+                    autoFastestCheckInProgress = false
+                    handler.post { scheduleAutoFastestCheck() }
+                }
+            }.start()
+        }
+    }
+
+    private fun scheduleAutoFastestCheck() {
+        handler.removeCallbacks(autoFastestTicker)
+        val prefs = getSharedPreferences("helium_vpn", MODE_PRIVATE)
+        if (!coreStarted || !prefs.getBoolean("auto_fastest_enabled", false)) return
+        val minutes = prefs.getInt("auto_fastest_interval_minutes", 5).coerceIn(1, 30)
+        handler.postDelayed(autoFastestTicker, minutes * 60_000L)
+    }
+
+    private fun loadMonitorProfiles(): List<Profile> = runCatching {
+        val prefs = getSharedPreferences("helium_store", MODE_PRIVATE)
+        val array = JSONArray(prefs.getString("profiles", "[]"))
+        (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val raw = item.optString("raw").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            Profile(
+                id = item.optString("id"),
+                name = item.optString("name", "Server ${index + 1}"),
+                address = item.optString("address"),
+                protocol = item.optString("protocol"),
+                raw = raw,
+                sourceId = item.optString("sourceId").takeIf { it.isNotBlank() },
+                isSubscription = item.optBoolean("isSubscription"),
+                engineConfig = item.optString("engineConfig").takeIf { it.isNotBlank() }
+            )
+        }
+    }.getOrDefault(emptyList())
 
     /**
      * Per-app routing (Settings → Маршрутизация по приложениям):
@@ -155,6 +260,7 @@ class HeliumVpnService : VpnService() {
 
     private fun stopCoreAndTun() {
         handler.removeCallbacks(statsTicker)
+        handler.removeCallbacks(autoFastestTicker)
         if (coreStarted) runCatching { XrayBridge.invoke("stopXray") }
         coreStarted = false
         XrayBridge.resetDns()
@@ -163,6 +269,7 @@ class HeliumVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        getSharedPreferences("helium_vpn", MODE_PRIVATE).edit().putBoolean("auto_fastest_enabled", false).apply()
         handler.removeCallbacks(statsTicker)
         Thread {
             stopCoreAndTun()
@@ -174,16 +281,19 @@ class HeliumVpnService : VpnService() {
 
     override fun onDestroy() {
         handler.removeCallbacks(statsTicker)
+        handler.removeCallbacks(autoFastestTicker)
         stopCoreAndTun()
         if (currentState != "ERROR") currentState = "DISCONNECTED"
         super.onDestroy()
     }
 
-    private fun publishState(state: String, message: String) {
+    private fun publishState(state: String, message: String, profileId: String? = null) {
         currentState = state
         getSharedPreferences("helium_vpn", MODE_PRIVATE).edit().putString("state", state).apply()
-        sendBroadcast(Intent(ACTION_STATE).setPackage(packageName)
-            .putExtra(EXTRA_STATE, state).putExtra(EXTRA_MESSAGE, message))
+        val stateIntent = Intent(ACTION_STATE).setPackage(packageName)
+            .putExtra(EXTRA_STATE, state).putExtra(EXTRA_MESSAGE, message)
+        if (!profileId.isNullOrBlank()) stateIntent.putExtra(EXTRA_PROFILE_ID, profileId)
+        sendBroadcast(stateIntent)
         runCatching { android.service.quicksettings.TileService.requestListeningState(
             this, android.content.ComponentName(this, HeliumTileService::class.java)
         ) }
@@ -309,12 +419,14 @@ class HeliumVpnService : VpnService() {
 
         const val ACTION_START = "cloud.terrum.helium.action.START_VPN"
         const val ACTION_STOP = "cloud.terrum.helium.action.STOP_VPN"
+        const val ACTION_CONFIGURE_FASTEST = "cloud.terrum.helium.action.CONFIGURE_FASTEST"
         const val ACTION_STATE = "cloud.terrum.helium.action.VPN_STATE"
         const val EXTRA_RAW = "profile_raw"
         const val EXTRA_ENGINE_CONFIG = "profile_engine_config"
         const val EXTRA_NAME = "profile_name"
         const val EXTRA_STATE = "vpn_state"
         const val EXTRA_MESSAGE = "vpn_message"
+        const val EXTRA_PROFILE_ID = "vpn_profile_id"
         private const val CHANNEL_ID = "helium_vpn_channel"
         private const val NOTIFICATION_ID = 7401
         private const val STATS_INTERVAL_MS = 2000L
