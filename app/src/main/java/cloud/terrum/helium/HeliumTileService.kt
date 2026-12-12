@@ -18,7 +18,7 @@ class HeliumTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val prefs = getSharedPreferences("helium_vpn", MODE_PRIVATE)
-        val state = prefs.getString("state", "DISCONNECTED") ?: "DISCONNECTED"
+        val state = HeliumVpnService.currentState
         if (state == "CONNECTED" || state == "CONNECTING") {
             startService(Intent(this, HeliumVpnService::class.java).setAction(HeliumVpnService.ACTION_STOP))
             qsTile?.state = Tile.STATE_INACTIVE
@@ -56,7 +56,7 @@ class HeliumTileService : TileService() {
 
     private fun refreshTile() {
         val prefs = getSharedPreferences("helium_vpn", MODE_PRIVATE)
-        val state = prefs.getString("state", "DISCONNECTED") ?: "DISCONNECTED"
+        val state = HeliumVpnService.currentState
         val connected = state == "CONNECTED"
         qsTile?.state = if (connected) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         qsTile?.label = if (connected) "Helium · Подключено" else "Helium VPN"

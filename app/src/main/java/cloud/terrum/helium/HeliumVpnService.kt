@@ -94,6 +94,7 @@ class HeliumVpnService : VpnService() {
             .addDnsServer(InetAddress.getByName(XrayConfigFactory.androidDnsServer(raw, engineConfig)))
             .addAddress("fdfe:dcba:9876::1", 126)
             .addRoute(InetAddress.getByName("::"), 0)
+        applyAppRouting(builder)
         tun = builder.establish() ?: throw IllegalStateException("Android не выдал TUN-интерфейс. Проверьте разрешение VPN.")
 
         val fd = tun!!.fd
@@ -113,6 +114,25 @@ class HeliumVpnService : VpnService() {
         updateNotification("Подключено · $profileLabel")
         handler.removeCallbacks(statsTicker)
         handler.postDelayed(statsTicker, STATS_INTERVAL_MS)
+    }
+
+    /**
+     * Per-app routing (Settings → Маршрутизация по приложениям):
+     *  - include: only the selected apps use the VPN (Helium itself is never added, so it stays outside);
+     *  - exclude / all: everything uses the VPN except the selected apps and Helium itself.
+     * Keeping Helium outside the tunnel lets latency probes and subscription updates go out directly.
+     */
+    private fun applyAppRouting(builder: Builder) {
+        val prefs = getSharedPreferences("helium_vpn", MODE_PRIVATE)
+        val mode = prefs.getString("routing_mode", "all") ?: "all"
+        val apps = (prefs.getStringSet("routing_apps", emptySet()) ?: emptySet()).filter { it != packageName }
+        if (mode == "include" && apps.isNotEmpty()) {
+            var added = 0
+            apps.forEach { pkg -> if (runCatching { builder.addAllowedApplication(pkg) }.isSuccess) added++ }
+            if (added > 0) return
+        }
+        if (mode == "exclude") apps.forEach { pkg -> runCatching { builder.addDisallowedApplication(pkg) } }
+        runCatching { builder.addDisallowedApplication(packageName) }
     }
 
     private fun sampleTraffic() {
@@ -155,10 +175,12 @@ class HeliumVpnService : VpnService() {
     override fun onDestroy() {
         handler.removeCallbacks(statsTicker)
         stopCoreAndTun()
+        if (currentState != "ERROR") currentState = "DISCONNECTED"
         super.onDestroy()
     }
 
     private fun publishState(state: String, message: String) {
+        currentState = state
         getSharedPreferences("helium_vpn", MODE_PRIVATE).edit().putString("state", state).apply()
         sendBroadcast(Intent(ACTION_STATE).setPackage(packageName)
             .putExtra(EXTRA_STATE, state).putExtra(EXTRA_MESSAGE, message))
@@ -278,6 +300,13 @@ class HeliumVpnService : VpnService() {
     }
 
     companion object {
+        /**
+         * Live VPN state of this process. It starts as DISCONNECTED every time the process starts,
+         * so a reboot, an app update or a killed process can never show a stale "connected" state.
+         */
+        @Volatile
+        var currentState: String = "DISCONNECTED"
+
         const val ACTION_START = "cloud.terrum.helium.action.START_VPN"
         const val ACTION_STOP = "cloud.terrum.helium.action.STOP_VPN"
         const val ACTION_STATE = "cloud.terrum.helium.action.VPN_STATE"
