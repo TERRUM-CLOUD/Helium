@@ -10,7 +10,7 @@
     android:background="@drawable/notification_background">
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
         <ImageView android:layout_width="8dp" android:layout_height="8dp" android:src="@drawable/notification_dot" android:contentDescription="Состояние VPN" />
-        <TextView android:id="@+id/notification_status" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="9dp" android:text="ПОДКЛЮЧЕНО" android:textColor="#8DE0BD" android:textSize="11sp" android:textStyle="bold" android:letterSpacing="0.08" />
+        <TextView android:id="@+id/notification_status" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="9dp" android:text="ПОДКЛЮЧЕНО" android:textColor="#DDE2E8" android:textSize="11sp" android:textStyle="bold" android:letterSpacing="0.08" />
         <TextView android:id="@+id/notification_uptime" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="СЕАНС  00:00" android:textColor="#89939F" android:textSize="10sp" />
     </LinearLayout>
     <TextView android:id="@+id/notification_server" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="7dp" android:text="Server" android:textColor="#F2F5F7" android:textSize="15sp" android:textStyle="bold" android:maxLines="1" android:ellipsize="end" />
@@ -19,16 +19,23 @@
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="5dp">
         <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="СКАЧИВАНИЕ" android:textColor="#89939F" android:textSize="9sp" android:letterSpacing="0.08" />
-            <TextView android:id="@+id/notification_download" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0 B/s" android:textColor="#8DE0BD" android:textSize="14sp" android:textStyle="bold" />
+            <TextView android:id="@+id/notification_download" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0 B/s" android:textColor="#DDE2E8" android:textSize="14sp" android:textStyle="bold" />
         </LinearLayout>
         <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="ОТДАЧА" android:textColor="#89939F" android:textSize="9sp" android:letterSpacing="0.08" />
-            <TextView android:id="@+id/notification_upload" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0 B/s" android:textColor="#B79AF2" android:textSize="14sp" android:textStyle="bold" />
+            <TextView android:id="@+id/notification_upload" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0 B/s" android:textColor="#AEB7C2" android:textSize="14sp" android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="end" android:layout_marginTop="10dp">
-        <TextView android:id="@+id/notification_open" android:layout_width="wrap_content" android:layout_height="36dp" android:gravity="center" android:paddingStart="12dp" android:paddingEnd="12dp" android:text="ОТКРЫТЬ" android:textColor="#8DE0BD" android:textSize="10sp" android:textStyle="bold" />
-        <TextView android:id="@+id/notification_switch" android:layout_width="wrap_content" android:layout_height="36dp" android:gravity="center" android:paddingStart="12dp" android:paddingEnd="12dp" android:text="СМЕНИТЬ" android:textColor="#F2F5F7" android:textSize="10sp" android:textStyle="bold" />
-        <TextView android:id="@+id/notification_disconnect" android:layout_width="wrap_content" android:layout_height="36dp" android:gravity="center" android:paddingStart="12dp" android:paddingEnd="12dp" android:text="ОТКЛЮЧИТЬ" android:textColor="#FF9A9A" android:textSize="10sp" android:textStyle="bold" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center" android:layout_marginTop="8dp">
+        <TextView android:id="@+id/notification_choose_server" android:layout_width="wrap_content" android:layout_height="36dp" android:gravity="center" android:paddingStart="10dp" android:paddingEnd="10dp" android:text="СЕРВЕР ▾" android:textColor="#F2F5F7" android:textSize="10sp" android:textStyle="bold" />
+        <TextView android:id="@+id/notification_previous" android:layout_width="36dp" android:layout_height="36dp" android:gravity="center" android:text="‹" android:textColor="#DDE2E8" android:textSize="22sp" />
+        <TextView android:id="@+id/notification_next" android:layout_width="36dp" android:layout_height="36dp" android:gravity="center" android:text="›" android:textColor="#DDE2E8" android:textSize="22sp" />
+        <TextView android:id="@+id/notification_ping" android:layout_width="0dp" android:layout_height="36dp" android:layout_weight="1" android:gravity="center" android:text="ПИНГ" android:textColor="#DDE2E8" android:textSize="10sp" android:textStyle="bold" />
+        <TextView android:id="@+id/notification_pause" android:layout_width="0dp" android:layout_height="36dp" android:layout_weight="1" android:gravity="center" android:text="ПАУЗА" android:textColor="#DDE2E8" android:textSize="10sp" android:textStyle="bold" />
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="end" android:layout_marginTop="4dp">
+        <TextView android:id="@+id/notification_open" android:layout_width="wrap_content" android:layout_height="36dp" android:gravity="center" android:paddingStart="12dp" android:paddingEnd="12dp" android:text="ОТКРЫТЬ" android:textColor="#DDE2E8" android:textSize="10sp" android:textStyle="bold" />
+        <TextView android:id="@+id/notification_switch" android:layout_width="wrap_content" android:layout_height="36dp" android:gravity="center" android:paddingStart="12dp" android:paddingEnd="12dp" android:text="СЛЕДУЮЩИЙ" android:textColor="#F2F5F7" android:textSize="10sp" android:textStyle="bold" />
+        <TextView android:id="@+id/notification_disconnect" android:layout_width="wrap_content" android:layout_height="36dp" android:gravity="center" android:paddingStart="12dp" android:paddingEnd="12dp" android:text="ОТКЛЮЧИТЬ" android:textColor="#C4CBD3" android:textSize="10sp" android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

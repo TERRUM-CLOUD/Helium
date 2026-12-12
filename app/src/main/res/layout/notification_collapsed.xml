@@ -1,21 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:orientation="vertical"
-    android:gravity="center_vertical"
-    android:paddingStart="12dp"
-    android:paddingEnd="12dp"
-    android:paddingTop="4dp"
-    android:paddingBottom="4dp"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical" android:gravity="center_vertical"
+    android:paddingStart="12dp" android:paddingEnd="12dp" android:paddingTop="5dp" android:paddingBottom="5dp"
     android:background="@drawable/notification_background">
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
-        <ImageView android:layout_width="6dp" android:layout_height="6dp" android:src="@drawable/notification_dot" android:contentDescription="Состояние VPN" />
-        <TextView android:id="@+id/notification_status" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="7dp" android:includeFontPadding="false" android:maxLines="1" android:text="ПОДКЛЮЧЕНО" android:textColor="#8DE0BD" android:textSize="10sp" android:textStyle="bold" android:letterSpacing="0.08" />
-        <TextView android:id="@+id/notification_server" android:layout_width="wrap_content" android:layout_height="wrap_content" android:maxWidth="160dp" android:ellipsize="end" android:includeFontPadding="false" android:maxLines="1" android:text="Server" android:textColor="#F2F5F7" android:textSize="11sp" />
+        <ImageView android:id="@+id/notification_dot" android:layout_width="8dp" android:layout_height="8dp" android:src="@drawable/notification_dot" android:contentDescription="Состояние VPN" />
+        <TextView android:id="@+id/notification_status" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone" android:layout_weight="0" android:layout_marginStart="0dp" android:includeFontPadding="false" android:maxLines="1" android:text="ПОДКЛЮЧЕНО" android:textColor="#DDE2E8" android:textSize="10sp" android:textStyle="bold" android:letterSpacing="0.08" />
+        <TextView android:id="@+id/notification_server" android:layout_width="0dp" android:layout_weight="1" android:layout_marginStart="8dp" android:layout_height="wrap_content" android:maxWidth="160dp" android:ellipsize="end" android:includeFontPadding="false" android:maxLines="1" android:text="Server" android:textColor="#F2F5F7" android:textSize="11sp" />
     </LinearLayout>
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="3dp">
-        <TextView android:id="@+id/notification_download" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:includeFontPadding="false" android:maxLines="1" android:text="↓ 0 B/s" android:textColor="#8DE0BD" android:textSize="11sp" />
-        <TextView android:id="@+id/notification_upload" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="end" android:includeFontPadding="false" android:maxLines="1" android:text="↑ 0 B/s" android:textColor="#B79AF2" android:textSize="11sp" />
+        <TextView android:id="@+id/notification_download" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:includeFontPadding="false" android:maxLines="1" android:text="↓ 0 B/s" android:textColor="#DDE2E8" android:textSize="11sp" />
+        <TextView android:id="@+id/notification_upload" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:gravity="end" android:includeFontPadding="false" android:maxLines="1" android:text="↑ 0 B/s" android:textColor="#AEB7C2" android:textSize="11sp" />
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center" android:layout_marginTop="6dp">
+        <ImageButton android:id="@+id/notification_ping" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:minWidth="44dp" android:layout_marginHorizontal="4dp" android:padding="9dp" android:background="@drawable/notification_action_circle" android:src="@drawable/ic_notification_ping" android:contentDescription="Проверить пинг" android:scaleType="fitCenter" />
+        <ImageButton android:id="@+id/notification_pause" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:minWidth="44dp" android:layout_marginHorizontal="4dp" android:padding="9dp" android:background="@drawable/notification_action_circle" android:src="@drawable/ic_notification_pause" android:contentDescription="Пауза или возобновление" android:scaleType="fitCenter" />
+        <ImageButton android:id="@+id/notification_stop" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:minWidth="44dp" android:layout_marginHorizontal="4dp" android:padding="9dp" android:background="@drawable/notification_action_circle" android:src="@drawable/ic_notification_stop" android:contentDescription="Остановить VPN" android:scaleType="fitCenter" />
+        <ImageButton android:id="@+id/notification_open" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:minWidth="44dp" android:layout_marginHorizontal="4dp" android:padding="9dp" android:background="@drawable/notification_action_circle" android:src="@drawable/ic_notification_open" android:contentDescription="Открыть Helium" android:scaleType="fitCenter" />
     </LinearLayout>
 </LinearLayout>

@@ -25,17 +25,18 @@ internal object PingClient {
         profiles: List<Profile>,
         assetDir: String,
         timeoutSeconds: Int,
-        onResult: (Int, XrayBridge.ProbeResult) -> Unit = { _, _ -> }
+        onResult: (Int, XrayBridge.ProbeResult) -> Unit = { _, _ -> },
+        batchSize: Int = CHUNK
     ): List<XrayBridge.ProbeResult> {
         if (profiles.isEmpty()) return emptyList()
         val results = MutableList(profiles.size) { XrayBridge.ProbeResult(false, error = "Проверка не выполнена") }
         val session = Session(context.applicationContext)
         try {
             session.connect()
-            profiles.chunked(CHUNK).forEachIndexed { chunkIndex, group ->
+            profiles.chunked(batchSize.coerceIn(1, 20)).forEachIndexed { chunkIndex, group ->
                 val replies = session.request(group, assetDir, timeoutSeconds)
                 group.indices.forEach { offset ->
-                    val index = chunkIndex * CHUNK + offset
+                    val index = chunkIndex * batchSize.coerceIn(1, 20) + offset
                     val result = replies.getOrNull(offset) ?: XrayBridge.ProbeResult(false, error = "Пустой результат проверки")
                     results[index] = result
                     onResult(index, result)

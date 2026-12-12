@@ -136,7 +136,16 @@ internal object XrayBridge {
 }
 
 internal object XrayConfigFactory {
-    fun forTunnel(raw: String, engineConfig: String?, tunFd: Int, assetDir: String): String {
+    fun forTunnel(
+        raw: String, engineConfig: String?, tunFd: Int, assetDir: String,
+        muxEnabled: Boolean = false, muxConcurrency: Int = 8,
+        xudpConcurrency: Int = 16, xudpProxyUDP443: String = "reject",
+        tcpFastOpen: Boolean = false, tunnelMtu: Int = 1500,
+        tcpFragmentEnabled: Boolean = false, fragmentPackets: String = "tlshello",
+        fragmentLengths: String = "3-5,6-8,10-20", fragmentDelays: String = "10-20",
+        udpNoiseEnabled: Boolean = false, noiseBytes: String = "8-32",
+        noiseReset: String = "30-60", noiseDelay: String = "10-20"
+    ): String {
         val config = if (!engineConfig.isNullOrBlank()) {
             runCatching { JSONObject(engineConfig) }.getOrElse { throw IllegalArgumentException("Сохранённая Xray-конфигурация повреждена: ${it.message}") }
         } else {
@@ -157,12 +166,78 @@ internal object XrayConfigFactory {
             ?: throw IllegalArgumentException("В Xray JSON отсутствует массив outbounds")
         if (outbounds.length() == 0) throw IllegalArgumentException("В профиле нет исходящего подключения")
 
+        // Apply the user's global MUX policy to proxy outbounds only.
+        // Direct/block/DNS outbounds must not be multiplexed.
+        val concurrency = muxConcurrency.coerceIn(1, 128)
+        val xudp = xudpConcurrency.coerceIn(1, 128)
+        val udp443 = xudpProxyUDP443.takeIf { it in setOf("reject", "allow", "skip") } ?: "reject"
+        fun validRange(raw: String, min: Int, max: Int): Boolean {
+            val parts = raw.split('-')
+            if (parts.size !in 1..2) return false
+            val values = parts.map { it.toIntOrNull() ?: return false }
+            return values.all { it in min..max } && (values.size == 1 || values[0] <= values[1])
+        }
+        for (i in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(i) ?: continue
+            val protocol = outbound.optString("protocol").lowercase()
+            if (protocol in setOf("freedom", "blackhole", "dns", "loopback")) continue
+            if (muxEnabled) {
+                outbound.put("mux", JSONObject()
+                    .put("enabled", true)
+                    .put("concurrency", concurrency)
+                    .put("xudpConcurrency", xudp)
+                    .put("xudpProxyUDP443", udp443))
+            } else {
+                outbound.remove("mux")
+            }
+            val streamSettings = outbound.optJSONObject("streamSettings")
+            if (streamSettings != null) {
+                val sockopt = streamSettings.optJSONObject("sockopt") ?: JSONObject()
+                sockopt.put("tcpFastOpen", tcpFastOpen)
+                streamSettings.put("sockopt", sockopt)
+                val finalMask = streamSettings.optJSONObject("finalmask") ?: JSONObject()
+                if (tcpFragmentEnabled) {
+                    val existing = finalMask.optJSONArray("tcp") ?: org.json.JSONArray()
+                    val tcpMasks = org.json.JSONArray()
+                    for (index in 0 until existing.length()) {
+                        val item = existing.optJSONObject(index) ?: continue
+                        if (!item.optString("type").equals("fragment", true)) tcpMasks.put(item)
+                    }
+                    val lengths = fragmentLengths.split(',').map { it.trim() }.filter { validRange(it, 1, 65535) }.ifEmpty { listOf("3-5", "6-8", "10-20") }
+                    val delays = fragmentDelays.split(',').map { it.trim() }.filter { validRange(it, 0, 60000) }.ifEmpty { listOf("10-20") }
+                    val packets = if (fragmentPackets == "tlshello" || validRange(fragmentPackets, 1, 100)) fragmentPackets else "tlshello"
+                    tcpMasks.put(JSONObject().put("type", "fragment").put("settings", JSONObject()
+                        .put("packets", packets).put("lengths", org.json.JSONArray(lengths))
+                        .put("delays", org.json.JSONArray(delays)).put("maxSplit", "3-6")))
+                    finalMask.put("tcp", tcpMasks)
+                }
+                if (udpNoiseEnabled) {
+                    val existing = finalMask.optJSONArray("udp") ?: org.json.JSONArray()
+                    val udpMasks = org.json.JSONArray()
+                    for (index in 0 until existing.length()) {
+                        val item = existing.optJSONObject(index) ?: continue
+                        if (!item.optString("type").equals("noise", true)) udpMasks.put(item)
+                    }
+                    val bytes = noiseBytes.takeIf { validRange(it, 1, 8192) } ?: "8-32"
+                    val reset = noiseReset.takeIf { validRange(it, 0, 86400) } ?: "30-60"
+                    val delay = noiseDelay.takeIf { validRange(it, 0, 60000) } ?: "10-20"
+                    udpMasks.put(JSONObject().put("type", "noise").put("settings", JSONObject()
+                        .put("reset", reset).put("noise", org.json.JSONArray().put(JSONObject()
+                            .put("rand", bytes).put("randRange", "0-255").put("type", "array").put("delay", delay)))))
+                    finalMask.put("udp", udpMasks)
+                }
+                if ((finalMask.optJSONArray("tcp")?.length() ?: 0) > 0 || (finalMask.optJSONArray("udp")?.length() ?: 0) > 0 || finalMask.has("quicParams")) {
+                    streamSettings.put("finalmask", finalMask)
+                } else streamSettings.remove("finalmask")
+            }
+        }
+
         config.put("inbounds", org.json.JSONArray().put(
             JSONObject()
                 .put("port", 0)
                 .put("protocol", "tun")
                 .put("tag", "helium-tun")
-                .put("settings", JSONObject().put("name", "helium0").put("mtu", 1500))
+                .put("settings", JSONObject().put("name", "helium0").put("mtu", tunnelMtu.coerceIn(1280, 9000)))
         ))
         val env = config.optJSONObject("env") ?: JSONObject()
         env.put("xray.tun.fd", tunFd.toString())
