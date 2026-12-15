@@ -26,7 +26,9 @@ internal object PingClient {
         assetDir: String,
         timeoutSeconds: Int,
         onResult: (Int, XrayBridge.ProbeResult) -> Unit = { _, _ -> },
-        batchSize: Int = CHUNK
+        batchSize: Int = CHUNK,
+        pingType: String = "http",
+        pingTarget: String = "https://cp.cloudflare.com/"
     ): List<XrayBridge.ProbeResult> {
         if (profiles.isEmpty()) return emptyList()
         val results = MutableList(profiles.size) { XrayBridge.ProbeResult(false, error = "Проверка не выполнена") }
@@ -34,7 +36,7 @@ internal object PingClient {
         try {
             session.connect()
             profiles.chunked(batchSize.coerceIn(1, 20)).forEachIndexed { chunkIndex, group ->
-                val replies = session.request(group, assetDir, timeoutSeconds)
+                val replies = session.request(group, assetDir, timeoutSeconds, pingType, pingTarget)
                 group.indices.forEach { offset ->
                     val index = chunkIndex * batchSize.coerceIn(1, 20) + offset
                     val result = replies.getOrNull(offset) ?: XrayBridge.ProbeResult(false, error = "Пустой результат проверки")
@@ -81,17 +83,19 @@ internal object PingClient {
             withTimeout(15_000L) { ready.await() }
         }
 
-        suspend fun request(group: List<Profile>, assetDir: String, timeoutSeconds: Int): List<XrayBridge.ProbeResult> {
+        suspend fun request(group: List<Profile>, assetDir: String, timeoutSeconds: Int, pingType: String, pingTarget: String): List<XrayBridge.ProbeResult> {
             val target = service ?: throw IllegalStateException("Служба проверки недоступна")
             val answer = CompletableDeferred<Bundle>()
             pending = answer
             val items = JSONArray()
-            group.forEach { items.put(JSONObject().put("raw", it.raw).put("engine", it.engineConfig ?: "")) }
+            group.forEach { items.put(JSONObject().put("raw", it.raw).put("engine", it.engineConfig ?: "").put("address", it.address)) }
             val message = Message.obtain(null, HeliumPingService.MSG_TEST)
             message.data = Bundle().apply {
                 putString(HeliumPingService.KEY_ITEMS, items.toString())
                 putString(HeliumPingService.KEY_ASSET_DIR, assetDir)
                 putInt(HeliumPingService.KEY_TIMEOUT, timeoutSeconds)
+                putString(HeliumPingService.KEY_TYPE, pingType)
+                putString(HeliumPingService.KEY_TARGET, pingTarget)
             }
             message.replyTo = replyMessenger
             target.send(message)

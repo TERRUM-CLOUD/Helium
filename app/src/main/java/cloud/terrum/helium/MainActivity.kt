@@ -44,7 +44,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.RoundedCornerShape as ComposeRoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -57,6 +57,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -127,11 +129,22 @@ private val PowerOnBorder: Color get() = c(0xFFFFFFFF, 0xFFCDD3DA)
 private val PowerOffText: Color get() = c(0xFF8A8A8A, 0xFFC5CBD3)
 private val PowerOnText: Color get() = c(0xFF101010, 0xFFFFFFFF)
 
+// Windows 98 uses square geometry across the whole Compose UI, not just cards.
+private fun RoundedCornerShape(size: Dp): Shape =
+    if (HeliumPalette.theme == "win98") androidx.compose.ui.graphics.RectangleShape else ComposeRoundedCornerShape(size)
+private fun RoundedCornerShape(percent: Int): Shape =
+    if (HeliumPalette.theme == "win98") androidx.compose.ui.graphics.RectangleShape else ComposeRoundedCornerShape(percent)
+
 /** Frosted glass without GPU backdrop capture: avoids recursive RenderNode crashes on some devices. */
-private fun Modifier.liquidGlass(shape: Shape): Modifier =
-    this.background(
-        c(0xE51A1E24, 0xF0E7EAEE), shape
-    )
+private fun Modifier.liquidGlass(shape: Shape): Modifier {
+    return if (HeliumPalette.theme == "win98") {
+        this.background(Color(0xFFC0C0C0), androidx.compose.ui.graphics.RectangleShape)
+            .border(2.dp, Color(0xFFFFFFFF), androidx.compose.ui.graphics.RectangleShape)
+            .border(3.dp, Color(0xFF404040), androidx.compose.ui.graphics.RectangleShape)
+    } else {
+        this.background(c(0xE51A1E24, 0xF0E7EAEE), shape)
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -385,7 +398,13 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
         onEach: (Int, XrayBridge.ProbeResult) -> Unit = { _, _ -> }
     ): List<XrayBridge.ProbeResult> {
         val assetDir = withContext(Dispatchers.IO) { XrayGeoData.ensure(context).absolutePath }
-        return PingClient.test(context, targets, assetDir, timeoutSeconds, onEach, context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE).getInt("ping_batch_size", 5))
+        val pingPrefs = context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE)
+        return PingClient.test(
+            context, targets, assetDir, timeoutSeconds, onEach,
+            pingPrefs.getInt("ping_batch_size", 5),
+            pingPrefs.getString("ping_type", "http") ?: "http",
+            pingPrefs.getString("ping_target", "https://cp.cloudflare.com/") ?: "https://cp.cloudflare.com/"
+        )
     }
     var profileSort by remember { mutableStateOf("latency") }
     var presets by remember { mutableStateOf(ConnectionPresetStore.load(context)) }
@@ -396,6 +415,7 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
         while (true) {
             val prefs = context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE)
             val endpoint = prefs.getString("public_ip_service", "https://api.ipify.org")?.trim().orEmpty()
+            val jsonPath = prefs.getString("public_ip_json_path", "ip")?.trim().orEmpty()
             publicIp = withContext(Dispatchers.IO) {
                 runCatching {
                     require(endpoint.startsWith("https://")) { "Используйте HTTPS-сервис" }
@@ -407,7 +427,21 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                     try {
                         require(connection.responseCode in 200..299)
                         val body = connection.inputStream.bufferedReader().use { it.readText().take(4096) }.trim()
-                        val parsed = runCatching { org.json.JSONObject(body).optString("ip") }.getOrNull().orEmpty()
+                        val parsed = runCatching {
+                            var node: Any? = org.json.JSONObject(body)
+                            jsonPath.split('.').filter { it.isNotBlank() }.forEach { key ->
+                                node = when (node) {
+                                    is org.json.JSONObject -> (node as org.json.JSONObject).opt(key)
+                                    is org.json.JSONArray -> (node as org.json.JSONArray).opt(key.toIntOrNull() ?: -1)
+                                    else -> null
+                                }
+                            }
+                            when (node) {
+                                is String -> node as String
+                                is Number -> node.toString()
+                                else -> ""
+                            }
+                        }.getOrNull().orEmpty()
                         val value = parsed.ifBlank { body.trim('"', '\'', ' ', '\n', '\r') }
                         require(value.matches(Regex("[0-9a-fA-F:.]{3,64}"))) { "Сервис вернул неожиданный ответ" }
                         value
@@ -517,7 +551,27 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
     }
 
     Box(Modifier.fillMaxSize()) {
-    Surface(Modifier.fillMaxSize(), color = Bg) {
+    if (themeMode == "anime") {
+        Image(
+            painter = painterResource(R.drawable.theme_anime_background),
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+            alpha = 0.30f
+        )
+        Box(Modifier.fillMaxSize().background(Color(0xA51A1026)))
+    }
+    if (themeMode == "clown") {
+        androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+            val colors = listOf(Color(0xFFFF3030), Color(0xFFFFE34D), Color(0xFF31D6A4), Color(0xFF8A5CFF))
+            for (i in 0 until 70) {
+                val x = ((i * 73) % 997) / 997f * size.width
+                val y = ((i * 137) % 991) / 991f * size.height
+                drawCircle(colors[i % colors.size].copy(alpha = 0.10f), radius = if (i % 3 == 0) 4.dp.toPx() else 2.dp.toPx(), center = Offset(x, y))
+            }
+        }
+    }
+    Surface(Modifier.fillMaxSize(), color = if (themeMode == "anime") Color.Transparent else Bg) {
         Box(Modifier.fillMaxSize()) {
                 HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
                 when (page) {
@@ -725,8 +779,8 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                     )
                 }
                 }
-            Row(
-                Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(horizontal = 22.dp, vertical = 10.dp).liquidGlass(RoundedCornerShape(24.dp)).padding(horizontal = 10.dp, vertical = 3.dp),
+            if (selectedTab == 0) Row(
+                Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(horizontal = 22.dp, vertical = 10.dp).padding(horizontal = 4.dp, vertical = 3.dp),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -737,7 +791,7 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                         }
                     }
                     Column {
-                        Text("HELIUM", fontSize = 22.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp, color = White)
+                        Text("HELIUM", fontSize = 21.sp, fontWeight = FontWeight.Light, letterSpacing = 4.sp, color = White)
                     }
                 }
                 Row(Modifier.padding(3.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -948,15 +1002,6 @@ fun HomeScreen(
                 Text(statusText, color = if (connected) c(0xFFEAEAEA, 0xFF20252B) else White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(7.dp))
-            Text(
-                if (profile == null) "Выберите сервер для подключения" else profile.name,
-                color = White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                if (profile == null) "Нет выбранной конфигурации" else "${profile.protocol.uppercase()}  ·  ${profile.address}",
-                color = Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
             Spacer(Modifier.height(16.dp))
             Row(
                 Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(16.dp))
@@ -969,6 +1014,10 @@ fun HomeScreen(
                     Text("СЕРВЕР", color = Muted, fontSize = 8.sp, letterSpacing = 1.3.sp)
                     Text(profile?.name ?: "Выбрать сервер", color = White, fontSize = 13.sp, fontWeight = FontWeight.Medium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (profile != null) {
+                        Text("${profile.protocol.uppercase()}  ·  ${profile.address}", color = Muted, fontSize = 10.sp,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
                 Text("›", color = Muted, fontSize = 25.sp)
             }
@@ -1183,7 +1232,7 @@ private fun ProfilesScreen(
     }
     val activeFilters = listOf(protocolFilter != "Все", transportFilter != "Все", availabilityFilter != "Все", searchText.isNotBlank()).count { it }
 
-    Column(Modifier.fillMaxSize().padding(top = 92.dp).padding(horizontal = 18.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().padding(top = 8.dp).padding(horizontal = 18.dp)) {
         Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Профили", color = White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
@@ -1279,7 +1328,7 @@ private fun ProfilesScreen(
             if (presets.isNotEmpty()) {
                 item { SectionLabel("ПРЕСЕТЫ", "${presets.size}") }
                 items(presets, key = { "preset-${it.id}" }) { preset ->
-                    Row(Modifier.fillMaxWidth().liquidGlass(RoundedCornerShape(14.dp))
+                    Row(Modifier.fillMaxWidth().animateItem().liquidGlass(RoundedCornerShape(14.dp))
                         .clickable { onRunPreset(preset) }.padding(horizontal = 13.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Text("◉", color = White, fontSize = 18.sp)
@@ -1349,7 +1398,7 @@ private fun ProfilesScreen(
                 val details = remember(profile.raw, profile.protocol, profile.address) { extractProfileDetails(profile) }
                 val isSelected = profile.id == selected
                 val isExpanded = expandedProfile == profile.id
-                Column(Modifier.fillMaxWidth()
+                Column(Modifier.fillMaxWidth().animateItem()
                     .liquidGlass(RoundedCornerShape(15.dp))
                     .then(if (isSelected) Modifier.background(c(0x4520242A, 0x55EDF0F4), RoundedCornerShape(15.dp)) else Modifier)
                     .border(1.dp, if (isSelected) c(0xFF59616B, 0xFF8D96A1) else c(0xFF343B45, 0xFFE0E4E9), RoundedCornerShape(15.dp))) {
@@ -1872,7 +1921,7 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
     var muxEnabled by remember { mutableStateOf(vpnPrefs.getBoolean("mux_enabled", false)) }
     var muxConcurrency by remember { mutableIntStateOf(vpnPrefs.getInt("mux_concurrency", 8).coerceIn(1, 128)) }
     var xudpConcurrency by remember { mutableIntStateOf(vpnPrefs.getInt("xudp_concurrency", 16).coerceIn(1, 128)) }
-    var muxUdp443 by remember { mutableStateOf(vpnPrefs.getString("mux_udp443", "reject") ?: "reject") }
+    var muxUdp443 by remember { mutableStateOf(vpnPrefs.getString("mux_udp443", "allow") ?: "allow") }
     var tcpFastOpen by remember { mutableStateOf(vpnPrefs.getBoolean("tcp_fast_open", false)) }
     var tcpFragmentEnabled by remember { mutableStateOf(vpnPrefs.getBoolean("tcp_fragment_enabled", false)) }
     var fragmentPackets by remember { mutableStateOf(vpnPrefs.getString("tcp_fragment_packets", "tlshello") ?: "tlshello") }
@@ -1882,6 +1931,8 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
     var noiseBytes by remember { mutableStateOf(vpnPrefs.getString("udp_noise_bytes", "8-32") ?: "8-32") }
     var noiseReset by remember { mutableStateOf(vpnPrefs.getString("udp_noise_reset", "30-60") ?: "30-60") }
     var noiseDelay by remember { mutableStateOf(vpnPrefs.getString("udp_noise_delay", "10-20") ?: "10-20") }
+    var pingType by remember { mutableStateOf(vpnPrefs.getString("ping_type", "http") ?: "http") }
+    var pingTarget by remember { mutableStateOf(vpnPrefs.getString("ping_target", "https://cp.cloudflare.com/") ?: "https://cp.cloudflare.com/") }
     val updateScope = rememberCoroutineScope()
     var updateBusy by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableIntStateOf(0) }
@@ -1893,7 +1944,7 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
     val versionName = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "—" }
     val vpnActive = connectionState == "CONNECTED" || connectionState == "CONNECTING"
     var settingsTab by remember { mutableIntStateOf(0) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 96.dp, bottom = 112.dp, start = 20.dp, end = 20.dp)) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 112.dp, start = 20.dp, end = 20.dp)) {
         Text("Настройки", color = White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
         Text("Управление Helium и системным VPN", color = Muted, fontSize = 12.sp)
         Spacer(Modifier.height(14.dp))
@@ -1916,7 +1967,7 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
             Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
                 Text("Тема оформления", color = White, fontWeight = FontWeight.Medium)
                 Text(
-                    when (themeMode) { "dark" -> "Тёмная"; "light" -> "Светлая"; "win98" -> "Windows 98"; "anime" -> "Аниме"; "clown" -> "Клоунская"; else -> "Как в системе" },
+                    when (themeMode) { "dark" -> "Тёмная"; "light" -> "Светлая"; "win98" -> "Windows 98"; "anime" -> "Аниме"; "clown" -> "БуГи-ВуГи!"; else -> "Как в системе" },
                     color = Muted, fontSize = 11.sp
                 )
                 Spacer(Modifier.height(10.dp))
@@ -1971,6 +2022,27 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
                 Row(verticalAlignment = Alignment.CenterVertically) { Text("Параллельных проверок", color = White, modifier = Modifier.weight(1f), fontSize = 12.sp); Text(pingBatch.toString(), color = White, fontSize = 11.sp) }
                 Slider(value = pingBatch.toFloat(), onValueChange = { pingBatch = it.toInt().coerceIn(1, 20); vpnPrefs.edit().putInt("ping_batch_size", pingBatch).apply() }, valueRange = 1f..20f, steps = 18)
                 Text("Больше одновременных проверок ускоряет Ping All, но увеличивает нагрузку на устройство и сеть.", color = Muted, fontSize = 10.sp)
+            }
+            HorizontalDivider(color = Surface2)
+            Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Тип проверки", color = White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                SegmentedChoice(
+                    options = listOf("http" to "HTTP", "icmp" to "ICMP"),
+                    selected = pingType,
+                    onSelect = { pingType = it; vpnPrefs.edit().putString("ping_type", it).apply() }
+                )
+                if (pingType == "http") {
+                    OutlinedTextField(
+                        value = pingTarget,
+                        onValueChange = { pingTarget = it; vpnPrefs.edit().putString("ping_target", it).apply() },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Цель HTTP-проверки") },
+                        supportingText = { Text("Полный URL, например https://cp.cloudflare.com/") }
+                    )
+                } else {
+                    Text("ICMP использует системную проверку доступности адреса сервера. Некоторые сети и Android-устройства блокируют ICMP; в таком случае используйте HTTP.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+                }
             }
         }
         }
@@ -2133,6 +2205,7 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
                             vpnPrefs.edit().putString("mux_udp443", it).apply()
                         }
                     )
+                    Text("Для совместимости с QUIC / HTTP/3 обычно выбирайте «Разрешать». Отклонение UDP/443 может мешать отдельным сайтам и приложениям.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
                 }
             }
             HorizontalDivider(color = Surface2)
@@ -2291,8 +2364,10 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
         if (settingsTab == 3) {
         SettingsSection("ПУБЛИЧНЫЙ IP") {
             var ipService by remember { mutableStateOf(vpnPrefs.getString("public_ip_service", "https://api.ipify.org") ?: "https://api.ipify.org") }
-            Text("HTTPS-сервис, который возвращает публичный IP текстом или JSON-полем ip. Запрос идёт через VPN-сеть и обновляется раз в минуту.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+            var ipJsonPath by remember { mutableStateOf(vpnPrefs.getString("public_ip_json_path", "ip") ?: "ip") }
+            Text("HTTPS-сервис может возвращать IP обычным текстом или JSON. Запрос выполняется через VPN-сеть.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
             OutlinedTextField(value = ipService, onValueChange = { ipService = it; vpnPrefs.edit().putString("public_ip_service", it).apply() }, label = { Text("URL сервиса") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(value = ipJsonPath, onValueChange = { ipJsonPath = it; vpnPrefs.edit().putString("public_ip_json_path", it).apply() }, label = { Text("JSON-путь до IP") }, supportingText = { Text("Например: ip или data.ip. Оставьте пустым для обычного текстового ответа.") }, singleLine = true, modifier = Modifier.fillMaxWidth())
         }
         }
         if (settingsTab == 3) {

@@ -72,8 +72,9 @@ internal object XrayBridge {
     data class ProbeResult(val success: Boolean, val delayMs: Long? = null, val error: String? = null)
 
     /** Validates each profile with testXray, then performs real HTTP HEAD probes through its outbound. */
-    fun testProfiles(profiles: List<Profile>, assetDir: String, timeoutSeconds: Int = 8): List<ProbeResult> {
+    fun testProfiles(profiles: List<Profile>, assetDir: String, timeoutSeconds: Int = 8, targetUrl: String = "https://cp.cloudflare.com/"): List<ProbeResult> {
         if (profiles.isEmpty()) return emptyList()
+        require(targetUrl.startsWith("https://", true)) { "Цель HTTP-проверки должна использовать HTTPS" }
         val prepared = profiles.map { profile ->
             runCatching {
                 val config = XrayConfigFactory.forTest(profile.raw, profile.engineConfig, assetDir)
@@ -99,7 +100,7 @@ internal object XrayBridge {
             val response = invoke("pingBatch", JSONObject()
                 .put("configs", configs)
                 .put("timeout", timeoutSeconds)
-                .put("url", "https://cp.cloudflare.com/")
+                .put("url", targetUrl)
                 .put("warm", false))
             val batchResults = response.optJSONArray("results")
                 ?: throw IllegalStateException("Xray не вернул результаты сетевого теста")
@@ -139,7 +140,7 @@ internal object XrayConfigFactory {
     fun forTunnel(
         raw: String, engineConfig: String?, tunFd: Int, assetDir: String,
         muxEnabled: Boolean = false, muxConcurrency: Int = 8,
-        xudpConcurrency: Int = 16, xudpProxyUDP443: String = "reject",
+        xudpConcurrency: Int = 16, xudpProxyUDP443: String = "allow",
         tcpFastOpen: Boolean = false, tunnelMtu: Int = 1500,
         tcpFragmentEnabled: Boolean = false, fragmentPackets: String = "tlshello",
         fragmentLengths: String = "3-5,6-8,10-20", fragmentDelays: String = "10-20",
@@ -170,7 +171,7 @@ internal object XrayConfigFactory {
         // Direct/block/DNS outbounds must not be multiplexed.
         val concurrency = muxConcurrency.coerceIn(1, 128)
         val xudp = xudpConcurrency.coerceIn(1, 128)
-        val udp443 = xudpProxyUDP443.takeIf { it in setOf("reject", "allow", "skip") } ?: "reject"
+        val udp443 = xudpProxyUDP443.takeIf { it in setOf("reject", "allow", "skip") } ?: "allow"
         fun validRange(raw: String, min: Int, max: Int): Boolean {
             val parts = raw.split('-')
             if (parts.size !in 1..2) return false
@@ -238,6 +239,10 @@ internal object XrayConfigFactory {
                 .put("protocol", "tun")
                 .put("tag", "helium-tun")
                 .put("settings", JSONObject().put("name", "helium0").put("mtu", tunnelMtu.coerceIn(1280, 9000)))
+                .put("sniffing", JSONObject()
+                    .put("enabled", true)
+                    .put("destOverride", org.json.JSONArray().put("http").put("tls").put("quic"))
+                    .put("routeOnly", true))
         ))
         val env = config.optJSONObject("env") ?: JSONObject()
         env.put("xray.tun.fd", tunFd.toString())

@@ -184,7 +184,7 @@ class HeliumVpnService : VpnService() {
             muxEnabled = vpnPrefs.getBoolean("mux_enabled", false),
             muxConcurrency = vpnPrefs.getInt("mux_concurrency", 8),
             xudpConcurrency = vpnPrefs.getInt("xudp_concurrency", 16),
-            xudpProxyUDP443 = vpnPrefs.getString("mux_udp443", "reject") ?: "reject",
+            xudpProxyUDP443 = vpnPrefs.getString("mux_udp443", "allow") ?: "allow",
             tcpFastOpen = vpnPrefs.getBoolean("tcp_fast_open", false),
             tunnelMtu = tunnelMtu,
             tcpFragmentEnabled = vpnPrefs.getBoolean("tcp_fragment_enabled", false),

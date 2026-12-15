@@ -46,12 +46,28 @@ class HeliumPingService : Service() {
             val profiles = (0 until items.length()).map { index ->
                 val item = items.getJSONObject(index)
                 Profile(
-                    name = "", address = "", protocol = "",
+                    name = "", address = item.optString("address"), protocol = "",
                     raw = item.getString("raw"),
                     engineConfig = item.optString("engine").takeIf { it.isNotBlank() }
                 )
             }
-            val results = XrayBridge.testProfiles(profiles, data.getString(KEY_ASSET_DIR).orEmpty(), data.getInt(KEY_TIMEOUT, 6))
+            val pingType = data.getString(KEY_TYPE) ?: "http"
+            val pingTarget = data.getString(KEY_TARGET) ?: "https://cp.cloudflare.com/"
+            val results = if (pingType == "icmp") {
+                profiles.map { profile ->
+                    runCatching {
+                        val host = if (profile.address.startsWith("[")) profile.address.substringAfter("[").substringBefore("]")
+                            else if (profile.address.count { it == ':' } == 1) profile.address.substringBefore(":")
+                            else profile.address
+                        val started = android.os.SystemClock.elapsedRealtime()
+                        val reachable = java.net.InetAddress.getByName(host).isReachable(data.getInt(KEY_TIMEOUT, 6).coerceIn(2, 15) * 1000)
+                        if (reachable) XrayBridge.ProbeResult(true, android.os.SystemClock.elapsedRealtime() - started)
+                        else XrayBridge.ProbeResult(false, error = "ICMP-ответ не получен (возможно, блокируется сетью)")
+                    }.getOrElse { XrayBridge.ProbeResult(false, error = it.message ?: "ICMP недоступен") }
+                }
+            } else {
+                XrayBridge.testProfiles(profiles, data.getString(KEY_ASSET_DIR).orEmpty(), data.getInt(KEY_TIMEOUT, 6), pingTarget)
+            }
             val json = JSONArray()
             results.forEach { result ->
                 json.put(JSONObject().put("ok", result.success).put("delay", result.delayMs ?: -1L).put("error", result.error ?: ""))
@@ -71,6 +87,8 @@ class HeliumPingService : Service() {
         const val KEY_ITEMS = "items"
         const val KEY_ASSET_DIR = "assetDir"
         const val KEY_TIMEOUT = "timeout"
+        const val KEY_TYPE = "pingType"
+        const val KEY_TARGET = "pingTarget"
         const val KEY_RESULTS = "results"
         const val KEY_ERROR = "error"
     }
