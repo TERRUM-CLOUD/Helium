@@ -23,7 +23,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -57,6 +56,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -410,8 +411,8 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
     var presets by remember { mutableStateOf(ConnectionPresetStore.load(context)) }
     var activePresetName by remember { mutableStateOf(context.getSharedPreferences("helium_store", Context.MODE_PRIVATE).getString("active_preset_name", null)) }
     var publicIp by remember { mutableStateOf("—") }
-    LaunchedEffect(vpnState, proMode) {
-        if (!proMode || vpnState != "CONNECTED") { publicIp = "—"; return@LaunchedEffect }
+    LaunchedEffect(proMode, vpnState) {
+        if (!proMode) { publicIp = "—"; return@LaunchedEffect }
         while (true) {
             val prefs = context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE)
             val endpoint = prefs.getString("public_ip_service", "https://api.ipify.org")?.trim().orEmpty()
@@ -422,8 +423,14 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                     val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
                     val vpnNetwork = connectivity.allNetworks.firstOrNull { network ->
                         connectivity.getNetworkCapabilities(network)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
-                    } ?: throw IllegalStateException("VPN-сеть не найдена")
-                    val connection = (vpnNetwork.openConnection(URL(endpoint)) as HttpURLConnection).apply { connectTimeout = 5000; readTimeout = 5000; setRequestProperty("Accept", "application/json,text/plain") }
+                    }
+                    // Helium itself is excluded from the VPN for control traffic. Explicitly bind IP lookup
+                    // to the VPN network when present; otherwise use the ordinary active network.
+                    val connection = ((vpnNetwork?.openConnection(URL(endpoint)) ?: URL(endpoint).openConnection()) as HttpURLConnection).apply {
+                        connectTimeout = 7000; readTimeout = 7000
+                        setRequestProperty("Accept", "application/json,text/plain,*/*")
+                        setRequestProperty("Cache-Control", "no-cache")
+                    }
                     try {
                         require(connection.responseCode in 200..299)
                         val body = connection.inputStream.bufferedReader().use { it.readText().take(4096) }.trim()
@@ -486,8 +493,8 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                         downloadBps = intent.getLongExtra(HeliumVpnService.EXTRA_DOWNLOAD_BPS, 0L)
                         uploadBps = intent.getLongExtra(HeliumVpnService.EXTRA_UPLOAD_BPS, 0L)
                         downloadHistory.add(downloadBps); uploadHistory.add(uploadBps)
-                        while (downloadHistory.size > 48) downloadHistory.removeAt(0)
-                        while (uploadHistory.size > 48) uploadHistory.removeAt(0)
+                        while (downloadHistory.size > 1800) downloadHistory.removeAt(0)
+                        while (uploadHistory.size > 1800) uploadHistory.removeAt(0)
                     }
                     intent?.getStringExtra(HeliumVpnService.EXTRA_PROFILE_ID)?.takeIf { it.isNotBlank() }?.let { id ->
                         selectedProfile = id
@@ -677,6 +684,8 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                         },
                         onSelect = {
                             val chosen = profiles.firstOrNull { profile -> profile.id == it }
+                            activePresetName = null
+                            context.getSharedPreferences("helium_store", Context.MODE_PRIVATE).edit().remove("active_preset_name").apply()
                             selectedProfile = it
                             store.saveSelectedProfileId(it)
                             // Manual selection disables auto-fastest and restarts the live tunnel on the chosen profile.
@@ -704,6 +713,8 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                             }
                         },
                         onConnectProfile = { profile ->
+                            activePresetName = null
+                            context.getSharedPreferences("helium_store", Context.MODE_PRIVATE).edit().remove("active_preset_name").apply()
                             selectedProfile = profile.id
                             store.saveSelectedProfileId(profile.id)
                             context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE).edit().putBoolean("auto_fastest_enabled", false).apply()
@@ -811,10 +822,9 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                     .liquidGlass(RoundedCornerShape(percent = 50)).clip(RoundedCornerShape(percent = 50))
             ) {
                 val tabWidth = maxWidth / 3
-                val indicatorX by animateDpAsState(
-                    targetValue = tabWidth * pagerState.currentPage + 4.dp,
-                    animationSpec = tween(320, easing = FastOutSlowInEasing), label = "nav-indicator"
-                )
+                // Follow the pager's live drag offset 1:1 instead of animating only after settling.
+                val indicatorX = tabWidth * (pagerState.currentPage + pagerState.currentPageOffsetFraction) + 4.dp
+                val haptics = LocalHapticFeedback.current
                 Box(Modifier.offset(x = indicatorX).padding(vertical = 4.dp).width(tabWidth - 8.dp).fillMaxHeight()
                     .background(c(0xFF30353D, 0xFFDDE1E7), RoundedCornerShape(percent = 50)))
                 Row(Modifier.fillMaxSize().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -822,7 +832,10 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                         val active = pagerState.currentPage == index
                         Column(
                             Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(percent = 50))
-                                .clickable { selectedTab = index }.padding(vertical = 8.dp),
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    selectedTab = index
+                                }.padding(vertical = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
                         ) {
                             Text(listOf("⌂", "▤", "⚙")[index], color = if (active) White else Muted, fontSize = 19.sp)
@@ -922,6 +935,8 @@ fun HomeScreen(
     downloadBps: Long, uploadBps: Long, downloadHistory: List<Long>, uploadHistory: List<Long>,
     publicIp: String = "—", activePresetName: String? = null, onPing: () -> Unit
 ) {
+    var chartRange by remember { mutableStateOf("5м") }
+    val chartPoints = when (chartRange) { "15м" -> 450; "30м" -> 900; "1ч" -> 1800; else -> 150 }
     val connected = connectionState == "CONNECTED"
     val busy = connectionState == "CONNECTING" || connectionState == "DISCONNECTING"
     val action = if (connected) onDisconnect else onConnect
@@ -1035,7 +1050,15 @@ fun HomeScreen(
             }
             if (proMode) {
                 Spacer(Modifier.height(9.dp))
-                TrafficMiniChart(downloadHistory, uploadHistory, Modifier.fillMaxWidth().height(132.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    listOf("5м", "15м", "30м", "1ч").forEach { range ->
+                        TextButton(onClick = { chartRange = range }, contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp)) {
+                            Text(range, color = if (chartRange == range) White else Muted, fontSize = 9.sp,
+                                fontWeight = if (chartRange == range) FontWeight.Bold else FontWeight.Normal)
+                        }
+                    }
+                }
+                TrafficMiniChart(downloadHistory.takeLast(chartPoints), uploadHistory.takeLast(chartPoints), Modifier.fillMaxWidth().height(132.dp), chartRange)
             }
             if (proMode) {
                 Spacer(Modifier.height(8.dp))
@@ -1199,7 +1222,9 @@ private fun ProfilesScreen(
     var showTransportMenu by remember { mutableStateOf(false) }
     var showAvailabilityMenu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
-    val protocolOptions = listOf("Все") + profiles.map { extractProfileDetails(it).protocol }.distinct().sorted()
+    val protocolOptions = listOf("Все") + profiles.flatMap { p -> listOf(p.protocol, extractProfileDetails(p).protocol) }
+        .map { it.trim().uppercase().let { value -> if (value == "VMESS") "VMess" else value } }
+        .filter { it.isNotBlank() }.distinct().sorted()
     val transportOptions = listOf("Все") + profiles.map { extractProfileDetails(it).transport }.distinct().sorted()
     // Re-sort immediately after each result arrives, including while Ping All is still running.
     val orderResults = pingResults
@@ -1208,7 +1233,7 @@ private fun ProfilesScreen(
             val d = extractProfileDetails(p)
             val queryMatch = searchText.isBlank() || listOf(p.name, p.address, d.protocol, d.transport, d.security, d.endpoint)
                 .any { it.contains(searchText.trim(), ignoreCase = true) }
-            val protocolMatch = protocolFilter == "Все" || d.protocol.equals(protocolFilter, true)
+            val protocolMatch = protocolFilter == "Все" || d.protocol.equals(protocolFilter, true) || p.protocol.equals(protocolFilter, true)
             val transportMatch = transportFilter == "Все" || d.transport.equals(transportFilter, true)
             val result = orderResults[p.id]
             val availabilityMatch = when (availabilityFilter) {
@@ -1232,14 +1257,20 @@ private fun ProfilesScreen(
     }
     val activeFilters = listOf(protocolFilter != "Все", transportFilter != "Все", availabilityFilter != "Все", searchText.isNotBlank()).count { it }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding().padding(top = 8.dp).padding(horizontal = 18.dp)) {
+    LazyColumn(Modifier.fillMaxSize().statusBarsPadding().padding(top = 8.dp).padding(horizontal = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp), contentPadding = PaddingValues(bottom = 112.dp)) {
+        item { Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Профили", color = White, fontSize = 27.sp, fontWeight = FontWeight.Bold)
                 Text("${profiles.size} серверов · ${subscriptions.size} подписок", color = Muted, fontSize = 12.sp)
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                TextButton(onClick = { filtersExpanded = !filtersExpanded }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Box(Modifier.size(34.dp).clip(CircleShape).background(c(0xFF242A32, 0xFFE7E9ED))
+                    .clickable(enabled = !pingAllBusy && profiles.isNotEmpty(), onClick = onPingAll), contentAlignment = Alignment.Center) {
+                    if (pingAllBusy) PingPulse() else Text("↻", color = White, fontSize = 19.sp, fontWeight = FontWeight.Medium)
+                }
+                TextButton(onClick = { filtersExpanded = !filtersExpanded }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
                     Text("☷${if (activeFilters > 0) " $activeFilters" else ""}", color = if (filtersExpanded) White else Muted, fontSize = 13.sp)
                 }
                 TextButton(onClick = onImport) { Text("+ Добавить", color = White, fontWeight = FontWeight.SemiBold) }
@@ -1276,12 +1307,7 @@ private fun ProfilesScreen(
         Spacer(Modifier.height(9.dp))
         if (filtersExpanded) {
             Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                OutlinedButton(onClick = onPingAll, enabled = !pingAllBusy && profiles.isNotEmpty(),
-                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 7.dp)) {
-                    if (pingAllBusy) PingPulse()
-                    Text(if (pingAllBusy) "Проверка…" else "Пинг всех", color = White, fontSize = 9.sp)
-                }
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Box {
                     TextButton(onClick = { sortMenu = true }, contentPadding = PaddingValues(horizontal = 6.dp)) {
                         Text("Сортировка ▾", color = White, fontSize = 9.sp)
@@ -1323,8 +1349,8 @@ private fun ProfilesScreen(
             }
         }
 
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (proMode) 8.dp else 5.dp),
-            contentPadding = PaddingValues(top = 10.dp, bottom = 112.dp)) {
+                } }
+
             if (presets.isNotEmpty()) {
                 item { SectionLabel("ПРЕСЕТЫ", "${presets.size}") }
                 items(presets, key = { "preset-${it.id}" }) { preset ->
@@ -1494,7 +1520,7 @@ private fun ProfilesScreen(
             if (displayedProfiles.isEmpty() && profiles.isNotEmpty()) item {
                 Text("По выбранным фильтрам серверов нет", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(18.dp))
             }
-        }
+        
     }
     configTarget?.let { target ->
         AlertDialog(onDismissRequest = { configTarget = null }, containerColor = Surface,
@@ -1548,7 +1574,7 @@ private fun formatUiRate(value: Long): String {
     }
 }
 
-@Composable private fun TrafficMiniChart(download: List<Long>, upload: List<Long>, modifier: Modifier = Modifier) {
+@Composable private fun TrafficMiniChart(download: List<Long>, upload: List<Long>, modifier: Modifier = Modifier, rangeLabel: String = "5м") {
     Column(modifier.background(c(0xA0161B22, 0xBFFFFFFF), RoundedCornerShape(14.dp)).padding(horizontal = 10.dp, vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1561,7 +1587,7 @@ private fun formatUiRate(value: Long): String {
                     Text("↑ ${formatUiRate(upload.lastOrNull() ?: 0L)}", color = Muted, fontSize = 9.sp)
                 }
             }
-            Text("LIVE · 48", color = Muted, fontSize = 8.sp, letterSpacing = .8.sp)
+            Text("LIVE · $rangeLabel", color = Muted, fontSize = 8.sp, letterSpacing = .8.sp)
         }
         Spacer(Modifier.height(5.dp))
         androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().weight(1f)) {

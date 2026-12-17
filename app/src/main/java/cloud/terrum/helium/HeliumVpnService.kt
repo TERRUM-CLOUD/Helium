@@ -554,6 +554,6 @@ class HeliumVpnService : VpnService() {
         private const val CHANNEL_ID = "helium_vpn_channel"
         private const val NOTIFICATION_ID = 7401
         private const val STATS_INTERVAL_MS = 2000L
-        private const val HISTORY_SIZE = 36
+        private const val HISTORY_SIZE = 1800
     }
 }

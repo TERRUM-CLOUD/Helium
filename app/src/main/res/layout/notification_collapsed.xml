@@ -74,68 +74,13 @@
     </LinearLayout>
 
     <LinearLayout
-        android:layout_width="64dp"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:gravity="center"
-        android:paddingStart="2dp">
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="30dp"
-            android:orientation="horizontal"
-            android:gravity="center">
-            <ImageButton
-                android:id="@+id/notification_ping"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
-                android:minWidth="28dp"
-                android:minHeight="28dp"
-                android:padding="6dp"
-                android:background="@drawable/notification_action_circle"
-                android:src="@drawable/ic_notification_ping"
-                android:contentDescription="Проверить пинг"
-                android:scaleType="fitCenter" />
-            <ImageButton
-                android:id="@+id/notification_pause"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
-                android:minWidth="28dp"
-                android:minHeight="28dp"
-                android:layout_marginStart="4dp"
-                android:padding="6dp"
-                android:background="@drawable/notification_action_circle"
-                android:src="@drawable/ic_notification_pause"
-                android:contentDescription="Пауза или возобновление"
-                android:scaleType="fitCenter" />
-        </LinearLayout>
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="30dp"
-            android:orientation="horizontal"
-            android:gravity="center">
-            <ImageButton
-                android:id="@+id/notification_stop"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
-                android:minWidth="28dp"
-                android:minHeight="28dp"
-                android:padding="6dp"
-                android:background="@drawable/notification_action_circle"
-                android:src="@drawable/ic_notification_stop"
-                android:contentDescription="Остановить VPN"
-                android:scaleType="fitCenter" />
-            <ImageButton
-                android:id="@+id/notification_open"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
-                android:minWidth="28dp"
-                android:minHeight="28dp"
-                android:layout_marginStart="4dp"
-                android:padding="6dp"
-                android:background="@drawable/notification_action_circle"
-                android:src="@drawable/ic_notification_open"
-                android:contentDescription="Открыть Helium"
-                android:scaleType="fitCenter" />
-        </LinearLayout>
+        android:layout_width="144dp"
+        android:layout_height="40dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical|end">
+        <ImageButton android:id="@+id/notification_ping" android:layout_width="32dp" android:layout_height="32dp" android:minWidth="32dp" android:minHeight="32dp" android:padding="7dp" android:background="@drawable/notification_action_circle" android:src="@drawable/ic_notification_ping" android:contentDescription="Проверить пинг" android:scaleType="fitCenter" />
+        <ImageButton android:id="@+id/notification_pause" android:layout_width="32dp" android:layout_height="32dp" android:minWidth="32dp" android:minHeight="32dp" android:layout_marginStart="3dp" android:padding="7dp" android:background="@drawable/notification_action_circle" android:src="@drawable/ic_notification_pause" android:contentDescription="Пауза или возобновление" android:scaleType="fitCenter" />
+        <ImageButton android:id="@+id/notification_stop" android:layout_width="32dp" android:layout_height="32dp" android:minWidth="32dp" android:minHeight="32dp" android:layout_marginStart="3dp" android:padding="7dp" android:background="@drawable/notification_action_circle" android:src="@drawable/ic_notification_stop" android:contentDescription="Остановить VPN" android:scaleType="fitCenter" />
+        <ImageButton android:id="@+id/notification_open" android:layout_width="32dp" android:layout_height="32dp" android:minWidth="32dp" android:minHeight="32dp" android:layout_marginStart="3dp" android:padding="7dp" android:background="@drawable/notification_action_circle" android:src="@drawable/ic_notification_open" android:contentDescription="Открыть Helium" android:scaleType="fitCenter" />
     </LinearLayout>
 </LinearLayout>
