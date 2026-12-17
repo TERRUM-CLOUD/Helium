@@ -28,7 +28,8 @@ internal object PingClient {
         onResult: (Int, XrayBridge.ProbeResult) -> Unit = { _, _ -> },
         batchSize: Int = CHUNK,
         pingType: String = "http",
-        pingTarget: String = "https://cp.cloudflare.com/"
+        pingTarget: String = "https://cp.cloudflare.com/",
+        httpMethod: String = "HEAD"
     ): List<XrayBridge.ProbeResult> {
         if (profiles.isEmpty()) return emptyList()
         val results = MutableList(profiles.size) { XrayBridge.ProbeResult(false, error = "Проверка не выполнена") }
@@ -36,7 +37,7 @@ internal object PingClient {
         try {
             session.connect()
             profiles.chunked(batchSize.coerceIn(1, 20)).forEachIndexed { chunkIndex, group ->
-                val replies = session.request(group, assetDir, timeoutSeconds, pingType, pingTarget)
+                val replies = session.request(group, assetDir, timeoutSeconds, pingType, pingTarget, httpMethod)
                 group.indices.forEach { offset ->
                     val index = chunkIndex * batchSize.coerceIn(1, 20) + offset
                     val result = replies.getOrNull(offset) ?: XrayBridge.ProbeResult(false, error = "Пустой результат проверки")
@@ -83,7 +84,7 @@ internal object PingClient {
             withTimeout(15_000L) { ready.await() }
         }
 
-        suspend fun request(group: List<Profile>, assetDir: String, timeoutSeconds: Int, pingType: String, pingTarget: String): List<XrayBridge.ProbeResult> {
+        suspend fun request(group: List<Profile>, assetDir: String, timeoutSeconds: Int, pingType: String, pingTarget: String, httpMethod: String): List<XrayBridge.ProbeResult> {
             val target = service ?: throw IllegalStateException("Служба проверки недоступна")
             val answer = CompletableDeferred<Bundle>()
             pending = answer
@@ -96,6 +97,7 @@ internal object PingClient {
                 putInt(HeliumPingService.KEY_TIMEOUT, timeoutSeconds)
                 putString(HeliumPingService.KEY_TYPE, pingType)
                 putString(HeliumPingService.KEY_TARGET, pingTarget)
+                putString(HeliumPingService.KEY_METHOD, httpMethod)
             }
             message.replyTo = replyMessenger
             target.send(message)

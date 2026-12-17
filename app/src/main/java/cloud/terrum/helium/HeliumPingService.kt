@@ -66,7 +66,7 @@ class HeliumPingService : Service() {
                     }.getOrElse { XrayBridge.ProbeResult(false, error = it.message ?: "ICMP недоступен") }
                 }
             } else {
-                XrayBridge.testProfiles(profiles, data.getString(KEY_ASSET_DIR).orEmpty(), data.getInt(KEY_TIMEOUT, 6), pingTarget)
+                XrayBridge.testProfiles(profiles, data.getString(KEY_ASSET_DIR).orEmpty(), data.getInt(KEY_TIMEOUT, 6), pingTarget, data.getString(KEY_METHOD) ?: "HEAD")
             }
             val json = JSONArray()
             results.forEach { result ->
@@ -89,6 +89,7 @@ class HeliumPingService : Service() {
         const val KEY_TIMEOUT = "timeout"
         const val KEY_TYPE = "pingType"
         const val KEY_TARGET = "pingTarget"
+        const val KEY_METHOD = "httpMethod"
         const val KEY_RESULTS = "results"
         const val KEY_ERROR = "error"
     }

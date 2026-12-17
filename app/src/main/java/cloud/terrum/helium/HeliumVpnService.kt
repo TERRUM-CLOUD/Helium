@@ -121,11 +121,24 @@ class HeliumVpnService : VpnService() {
                     engineConfig = prefs.getString("selected_profile_engine", ""))
                 val assets = XrayGeoData.ensure(this).absolutePath
                 runBlocking { PingClient.test(this@HeliumVpnService, listOf(profile), assets,
-                    prefs.getInt("ping_timeout_seconds", 5).coerceIn(2, 15)) }.firstOrNull()
+                    prefs.getInt("ping_timeout_seconds", 5).coerceIn(2, 15),
+                    pingType = prefs.getString("ping_type", "http") ?: "http",
+                    pingTarget = resolvePingTarget(prefs, raw),
+                    httpMethod = prefs.getString("ping_http_method", "HEAD") ?: "HEAD") }.firstOrNull()
             }.onSuccess { result ->
                 updateNotification(if (result?.success == true) "Пинг · ${result.delayMs} мс" else "Пинг не прошёл")
             }.onFailure { updateNotification("Ошибка пинга · ${it.message ?: "нет ответа"}") }
         }.start()
+    }
+
+    private fun resolvePingTarget(prefs: android.content.SharedPreferences, raw: String): String {
+        val source = prefs.getString("ping_source", "custom") ?: "custom"
+        if (source != "subscription") return prefs.getString("ping_target", "https://cp.cloudflare.com/") ?: "https://cp.cloudflare.com/"
+        val engine = prefs.getString("selected_profile_engine", null)
+        val root = runCatching { JSONObject(engine ?: "{}") }.getOrDefault(JSONObject())
+        val candidates = listOf("pingTarget", "pingUrl", "testUrl", "urlTest")
+        for (key in candidates) root.optString(key).takeIf { it.startsWith("https://", true) }?.let { return it }
+        return prefs.getString("ping_target", "https://cp.cloudflare.com/") ?: "https://cp.cloudflare.com/"
     }
 
     private fun selectProfileById(profileId: String) {
@@ -152,6 +165,26 @@ class HeliumVpnService : VpnService() {
         selectProfileById(next.id)
     }
 
+    private fun vpnPrefsForDns() = getSharedPreferences("helium_vpn", MODE_PRIVATE)
+
+    private fun applyDnsPreference(source: String, prefs: android.content.SharedPreferences): String {
+        val mode = prefs.getString("dns_mode", "subscription") ?: "subscription"
+        if (mode == "subscription") return source
+        val servers = when (mode) {
+            "cloudflare" -> listOf("1.1.1.1", "1.0.0.1")
+            "google" -> listOf("8.8.8.8", "8.8.4.4")
+            "custom" -> (prefs.getString("dns_custom", "1.1.1.1") ?: "1.1.1.1")
+                .split(",").map { it.trim() }.filter { it.isNotBlank() }
+            else -> emptyList()
+        }
+        require(servers.isNotEmpty()) { "Укажите хотя бы один DNS-сервер" }
+        val root = JSONObject(source)
+        val dns = root.optJSONObject("dns") ?: JSONObject()
+        dns.put("servers", JSONArray(servers))
+        root.put("dns", dns)
+        return root.toString()
+    }
+
     private fun startTunnel(raw: String, engineConfig: String?, profileName: String) {
         paused = false
         profileLabel = profileName.ifBlank { "Helium" }
@@ -171,7 +204,14 @@ class HeliumVpnService : VpnService() {
         if (tunnelMode != "ipv4") {
             builder.addAddress("fdfe:dcba:9876::1", 126).addRoute(InetAddress.getByName("::"), 0)
         }
-        val systemDns = if (tunnelMode == "ipv6") "2606:4700:4700::1111" else XrayConfigFactory.androidDnsServer(raw, engineConfig)
+        val dnsMode = vpnPrefsForDns().getString("dns_mode", "subscription") ?: "subscription"
+        val customDns = when (dnsMode) {
+            "cloudflare" -> "1.1.1.1"
+            "google" -> "8.8.8.8"
+            "custom" -> vpnPrefsForDns().getString("dns_custom", "1.1.1.1")?.split(",")?.firstOrNull()?.trim().orEmpty()
+            else -> ""
+        }
+        val systemDns = if (tunnelMode == "ipv6") "2606:4700:4700::1111" else customDns.takeIf { it.isNotBlank() } ?: XrayConfigFactory.androidDnsServer(raw, engineConfig)
         builder.addDnsServer(InetAddress.getByName(systemDns))
         applyAppRouting(builder)
         tun = builder.establish() ?: throw IllegalStateException("Android не выдал TUN-интерфейс. Проверьте разрешение VPN.")
@@ -179,7 +219,7 @@ class HeliumVpnService : VpnService() {
         val fd = tun!!.fd
         XrayBridge.registerDialerController(this)
         val vpnPrefs = getSharedPreferences("helium_vpn", MODE_PRIVATE)
-        val config = XrayConfigFactory.forTunnel(
+        var config = XrayConfigFactory.forTunnel(
             raw, engineConfig, fd, assetDir,
             muxEnabled = vpnPrefs.getBoolean("mux_enabled", false),
             muxConcurrency = vpnPrefs.getInt("mux_concurrency", 8),
@@ -196,6 +236,7 @@ class HeliumVpnService : VpnService() {
             noiseReset = vpnPrefs.getString("udp_noise_reset", "30-60") ?: "30-60",
             noiseDelay = vpnPrefs.getString("udp_noise_delay", "10-20") ?: "10-20"
         )
+        config = applyDnsPreference(config, vpnPrefs)
         XrayBridge.setDns(this, XrayConfigFactory.dnsAddress(config))
         XrayBridge.invoke("runXray", JSONObject().put("xrayJson", config))
         coreStarted = true
@@ -421,7 +462,9 @@ class HeliumVpnService : VpnService() {
         val stop = servicePendingIntent(7403, Intent(this, HeliumVpnService::class.java).setAction(ACTION_STOP))
         fun serviceAction(request: Int, action: String, direction: Int = 0) = servicePendingIntent(
             request, Intent(this, HeliumVpnService::class.java).setAction(action).putExtra(EXTRA_DIRECTION, direction))
-        val ping = serviceAction(7405, ACTION_PING)
+        val ping = PendingIntent.getService(this, 7405,
+            Intent(this, HeliumVpnService::class.java).setAction(ACTION_PING),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val pause = serviceAction(7406, ACTION_TOGGLE_PAUSE)
         val previous = serviceAction(7407, ACTION_NEXT_PROFILE, -1)
         val next = serviceAction(7408, ACTION_NEXT_PROFILE, 1)

@@ -400,11 +400,20 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
     ): List<XrayBridge.ProbeResult> {
         val assetDir = withContext(Dispatchers.IO) { XrayGeoData.ensure(context).absolutePath }
         val pingPrefs = context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE)
+        val pingSource = pingPrefs.getString("ping_source", "custom") ?: "custom"
+        val selectedEngine = pingPrefs.getString("selected_profile_engine", null)
+        val subscriptionTarget = if (pingSource == "subscription") runCatching {
+            val cfg = org.json.JSONObject(selectedEngine ?: "{}")
+            listOf("pingTarget", "pingUrl", "testUrl", "urlTest").firstNotNullOfOrNull { key ->
+                cfg.optString(key).takeIf { it.startsWith("https://", true) }
+            }
+        }.getOrNull() else null
         return PingClient.test(
             context, targets, assetDir, timeoutSeconds, onEach,
             pingPrefs.getInt("ping_batch_size", 5),
             pingPrefs.getString("ping_type", "http") ?: "http",
-            pingPrefs.getString("ping_target", "https://cp.cloudflare.com/") ?: "https://cp.cloudflare.com/"
+            subscriptionTarget ?: (pingPrefs.getString("ping_target", "https://cp.cloudflare.com/") ?: "https://cp.cloudflare.com/"),
+            pingPrefs.getString("ping_http_method", "HEAD") ?: "HEAD"
         )
     }
     var profileSort by remember { mutableStateOf("latency") }
@@ -1223,7 +1232,8 @@ private fun ProfilesScreen(
     var showTransportMenu by remember { mutableStateOf(false) }
     var showAvailabilityMenu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
-    val protocolOptions = listOf("Все") + profiles.flatMap { p -> listOf(p.protocol, extractProfileDetails(p).protocol) }
+    val protocolOptions = listOf("Все") + profiles.flatMap { p -> listOf(p.protocol, extractProfileDetails(p).protocol,
+        if (p.raw.contains("vmess", ignoreCase = true)) "VMess" else "") }
         .map { value -> when (value.trim().replace(Regex("[^A-Za-z0-9]"), "").uppercase()) {
             "VMESS" -> "VMess"; "VLESS" -> "VLESS"; "TROJAN" -> "Trojan"; "SHADOWSOCKS", "SS" -> "Shadowsocks"
             "HYSTERIA2", "HY2" -> "Hysteria2"; "TUIC" -> "TUIC"; "WIREGUARD", "WG" -> "WireGuard"
@@ -1440,10 +1450,7 @@ private fun ProfilesScreen(
                         } else onSelect(profile.id)
                     }.padding(horizontal = 12.dp, vertical = if (proMode) 12.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(if (proMode) 38.dp else 34.dp).background(c(0xFF1A1E24, 0xFFEDF0F3), RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
-                            val leadingEmoji = profile.name.trimStart().codePoints().toArray().firstOrNull()?.let { cp ->
-                                val candidate = String(Character.toChars(cp))
-                                if (Character.getType(cp) == Character.OTHER_SYMBOL.toInt() || cp in 0x1F000..0x1FAFF) candidate else null
-                            }
+                            val leadingEmoji = leadingServerEmoji(profile.name)
                             Text(leadingEmoji ?: protocolGlyph(profile.protocol), color = if (isSelected) White else Muted, fontWeight = FontWeight.Bold, fontSize = if (leadingEmoji != null) 19.sp else 11.sp)
                         }
                         Spacer(Modifier.width(11.dp))
@@ -1706,6 +1713,18 @@ private data class ProfileDetails(
     val encryption: String, val tlsDetails: String, val flow: String,
     val serverName: String, val fingerprint: String, val extra: String
 )
+
+/** Returns the first complete emoji grapheme (including flags, skin tones and ZWJ sequences). */
+private fun leadingServerEmoji(name: String): String? {
+    val value = name.trimStart()
+    if (value.isEmpty()) return null
+    val match = Regex("^\\\\X").find(value)?.value ?: return null
+    val hasEmojiCodePoint = match.codePoints().toArray().any { cp ->
+        cp in 0x1F000..0x1FAFF || cp in 0x2600..0x27BF ||
+            cp in 0x1F1E6..0x1F1FF || Character.getType(cp) == Character.OTHER_SYMBOL.toInt()
+    }
+    return match.takeIf { hasEmojiCodePoint }
+}
 
 private fun protocolGlyph(protocol: String): String = when (protocol.uppercase()) {
     "VLESS" -> "VL"; "VMESS" -> "VM"; "TROJAN" -> "TR"; "SHADOWSOCKS" -> "SS"
@@ -2007,6 +2026,10 @@ private fun highlightJson(source: String): androidx.compose.ui.text.AnnotatedStr
     var noiseDelay by remember { mutableStateOf(vpnPrefs.getString("udp_noise_delay", "10-20") ?: "10-20") }
     var pingType by remember { mutableStateOf(vpnPrefs.getString("ping_type", "http") ?: "http") }
     var pingTarget by remember { mutableStateOf(vpnPrefs.getString("ping_target", "https://cp.cloudflare.com/") ?: "https://cp.cloudflare.com/") }
+    var pingHttpMethod by remember { mutableStateOf(vpnPrefs.getString("ping_http_method", "HEAD") ?: "HEAD") }
+    var pingSource by remember { mutableStateOf(vpnPrefs.getString("ping_source", "custom") ?: "custom") }
+    var dnsMode by remember { mutableStateOf(vpnPrefs.getString("dns_mode", "subscription") ?: "subscription") }
+    var dnsCustom by remember { mutableStateOf(vpnPrefs.getString("dns_custom", "1.1.1.1") ?: "1.1.1.1") }
     val updateScope = rememberCoroutineScope()
     var updateBusy by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableIntStateOf(0) }
@@ -2106,10 +2129,24 @@ private fun highlightJson(source: String): androidx.compose.ui.text.AnnotatedStr
                     onSelect = { pingType = it; vpnPrefs.edit().putString("ping_type", it).apply() }
                 )
                 if (pingType == "http") {
+                    Text("Источник проверки", color = White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    SegmentedChoice(options = listOf("custom" to "Свой URL", "subscription" to "Из подписки"), selected = pingSource,
+                        onSelect = { pingSource = it; vpnPrefs.edit().putString("ping_source", it).apply() })
+                    Text("HTTP-метод", color = White, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    SegmentedChoice(options = listOf("HEAD" to "HEAD", "GET" to "GET"), selected = pingHttpMethod,
+                        onSelect = { pingHttpMethod = it; vpnPrefs.edit().putString("ping_http_method", it).apply() })
+                    if (pingSource == "subscription") {
+                        val selectedEngine = vpnPrefs.getString("selected_profile_engine", null)
+                        val configText = runCatching { org.json.JSONObject(selectedEngine ?: "{}").toString(2) }.getOrDefault("В конфигурации подписки нет JSON.")
+                        Text("Конфигурация проверки из выбранной подписки", color = Muted, fontSize = 10.sp)
+                        Text(configText, color = Muted, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 8, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().background(Surface2.copy(alpha = .45f), RoundedCornerShape(8.dp)).padding(8.dp))
+                    }
                     OutlinedTextField(
                         value = pingTarget,
                         onValueChange = { pingTarget = it; vpnPrefs.edit().putString("ping_target", it).apply() },
                         modifier = Modifier.fillMaxWidth(),
+                        enabled = pingSource == "custom",
                         singleLine = true,
                         label = { Text("Цель HTTP-проверки") },
                         supportingText = { Text("Полный URL, например https://cp.cloudflare.com/") }
@@ -2121,6 +2158,28 @@ private fun highlightJson(source: String): androidx.compose.ui.text.AnnotatedStr
         }
         }
         Spacer(Modifier.height(18.dp))
+        if (settingsTab == 1) {
+        SettingsSection("DNS") {
+            Text("Источник DNS для Xray. Изменения применяются при следующем подключении.", color = Muted, fontSize = 10.sp)
+            SegmentedChoice(
+                options = listOf("subscription" to "Из подписки", "cloudflare" to "Cloudflare", "google" to "Google", "custom" to "Свой"),
+                selected = dnsMode,
+                onSelect = { dnsMode = it; vpnPrefs.edit().putString("dns_mode", it).apply() }
+            )
+            if (dnsMode == "subscription") {
+                val selectedEngine = vpnPrefs.getString("selected_profile_engine", null)
+                val dnsJson = runCatching { org.json.JSONObject(selectedEngine ?: "{}").optJSONObject("dns")?.toString(2) ?: "В выбранной конфигурации DNS явно не задан." }.getOrDefault("Не удалось прочитать DNS из конфигурации.")
+                Text("DNS из конфигурации подписки", color = Muted, fontSize = 10.sp)
+                Text(dnsJson, color = Muted, fontSize = 9.sp, lineHeight = 12.sp, maxLines = 10, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().background(Surface2.copy(alpha = .45f), RoundedCornerShape(8.dp)).padding(8.dp))
+            } else if (dnsMode == "custom") {
+                OutlinedTextField(value = dnsCustom, onValueChange = { dnsCustom = it; vpnPrefs.edit().putString("dns_custom", it).apply() },
+                    label = { Text("DNS-серверы") }, supportingText = { Text("Несколько адресов через запятую") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            } else {
+                Text(if (dnsMode == "cloudflare") "1.1.1.1, 1.0.0.1" else "8.8.8.8, 8.8.4.4", color = White, fontSize = 11.sp)
+            }
+        }
+        }
         if (settingsTab == 1) {
         SettingsSection("РЕЖИМ ТУННЕЛЯ") {
             var tunnelMode by remember { mutableStateOf(vpnPrefs.getString("tunnel_mode", "dual") ?: "dual") }

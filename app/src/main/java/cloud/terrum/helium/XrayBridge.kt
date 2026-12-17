@@ -72,7 +72,7 @@ internal object XrayBridge {
     data class ProbeResult(val success: Boolean, val delayMs: Long? = null, val error: String? = null)
 
     /** Validates each profile with testXray, then performs real HTTP HEAD probes through its outbound. */
-    fun testProfiles(profiles: List<Profile>, assetDir: String, timeoutSeconds: Int = 8, targetUrl: String = "https://cp.cloudflare.com/"): List<ProbeResult> {
+    fun testProfiles(profiles: List<Profile>, assetDir: String, timeoutSeconds: Int = 8, targetUrl: String = "https://cp.cloudflare.com/", httpMethod: String = "HEAD"): List<ProbeResult> {
         if (profiles.isEmpty()) return emptyList()
         require(targetUrl.startsWith("https://", true)) { "Цель HTTP-проверки должна использовать HTTPS" }
         val prepared = profiles.map { profile ->
@@ -101,6 +101,7 @@ internal object XrayBridge {
                 .put("configs", configs)
                 .put("timeout", timeoutSeconds)
                 .put("url", targetUrl)
+                .put("method", httpMethod.uppercase().takeIf { it in setOf("GET", "HEAD") } ?: "HEAD")
                 .put("warm", false))
             val batchResults = response.optJSONArray("results")
                 ?: throw IllegalStateException("Xray не вернул результаты сетевого теста")
