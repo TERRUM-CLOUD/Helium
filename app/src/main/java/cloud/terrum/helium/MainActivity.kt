@@ -421,7 +421,8 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                 runCatching {
                     require(endpoint.startsWith("https://")) { "Используйте HTTPS-сервис" }
                     val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-                    val vpnNetwork = connectivity.allNetworks.firstOrNull { network ->
+                    val active = connectivity.activeNetwork
+                    val vpnNetwork = (listOfNotNull(active) + connectivity.allNetworks.toList()).distinct().firstOrNull { network ->
                         connectivity.getNetworkCapabilities(network)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true
                     }
                     // Helium itself is excluded from the VPN for control traffic. Explicitly bind IP lookup
@@ -826,14 +827,14 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                 val indicatorX = tabWidth * (pagerState.currentPage + pagerState.currentPageOffsetFraction) + 4.dp
                 val haptics = LocalHapticFeedback.current
                 Box(Modifier.offset(x = indicatorX).padding(vertical = 4.dp).width(tabWidth - 8.dp).fillMaxHeight()
-                    .background(c(0xFF30353D, 0xFFDDE1E7), RoundedCornerShape(percent = 50)))
+                    .background(c(0xFF454C56, 0xFFB8C0CA), RoundedCornerShape(percent = 50)))
                 Row(Modifier.fillMaxSize().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     listOf("Главная", "Профили", "Настройки").forEachIndexed { index, label ->
                         val active = pagerState.currentPage == index
                         Column(
                             Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(percent = 50))
                                 .clickable {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     selectedTab = index
                                 }.padding(vertical = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
@@ -1223,8 +1224,12 @@ private fun ProfilesScreen(
     var showAvailabilityMenu by remember { mutableStateOf(false) }
     var sortMenu by remember { mutableStateOf(false) }
     val protocolOptions = listOf("Все") + profiles.flatMap { p -> listOf(p.protocol, extractProfileDetails(p).protocol) }
-        .map { it.trim().uppercase().let { value -> if (value == "VMESS") "VMess" else value } }
-        .filter { it.isNotBlank() }.distinct().sorted()
+        .map { value -> when (value.trim().replace(Regex("[^A-Za-z0-9]"), "").uppercase()) {
+            "VMESS" -> "VMess"; "VLESS" -> "VLESS"; "TROJAN" -> "Trojan"; "SHADOWSOCKS", "SS" -> "Shadowsocks"
+            "HYSTERIA2", "HY2" -> "Hysteria2"; "TUIC" -> "TUIC"; "WIREGUARD", "WG" -> "WireGuard"
+            else -> value.trim()
+        } }
+        .filter { it.isNotBlank() }.distinctBy { it.lowercase() }.sorted()
     val transportOptions = listOf("Все") + profiles.map { extractProfileDetails(it).transport }.distinct().sorted()
     // Re-sort immediately after each result arrives, including while Ping All is still running.
     val orderResults = pingResults
@@ -1233,7 +1238,8 @@ private fun ProfilesScreen(
             val d = extractProfileDetails(p)
             val queryMatch = searchText.isBlank() || listOf(p.name, p.address, d.protocol, d.transport, d.security, d.endpoint)
                 .any { it.contains(searchText.trim(), ignoreCase = true) }
-            val protocolMatch = protocolFilter == "Все" || d.protocol.equals(protocolFilter, true) || p.protocol.equals(protocolFilter, true)
+            val normalizeProtocol: (String) -> String = { value -> when (value.trim().replace(Regex("[^A-Za-z0-9]"), "").uppercase()) { "VMESS" -> "vmess"; "VLESS" -> "vless"; "TROJAN" -> "trojan"; "SHADOWSOCKS", "SS" -> "shadowsocks"; "HYSTERIA2", "HY2" -> "hysteria2"; "TUIC" -> "tuic"; "WIREGUARD", "WG" -> "wireguard"; else -> value.trim().lowercase() } }
+            val protocolMatch = protocolFilter == "Все" || normalizeProtocol(d.protocol) == normalizeProtocol(protocolFilter) || normalizeProtocol(p.protocol) == normalizeProtocol(protocolFilter)
             val transportMatch = transportFilter == "Все" || d.transport.equals(transportFilter, true)
             val result = orderResults[p.id]
             val availabilityMatch = when (availabilityFilter) {
@@ -1434,7 +1440,11 @@ private fun ProfilesScreen(
                         } else onSelect(profile.id)
                     }.padding(horizontal = 12.dp, vertical = if (proMode) 12.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(if (proMode) 38.dp else 34.dp).background(c(0xFF1A1E24, 0xFFEDF0F3), RoundedCornerShape(11.dp)), contentAlignment = Alignment.Center) {
-                            Text(protocolGlyph(profile.protocol), color = if (isSelected) White else Muted, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                            val leadingEmoji = profile.name.trimStart().codePoints().toArray().firstOrNull()?.let { cp ->
+                                val candidate = String(Character.toChars(cp))
+                                if (Character.getType(cp) == Character.OTHER_SYMBOL.toInt() || cp in 0x1F000..0x1FAFF) candidate else null
+                            }
+                            Text(leadingEmoji ?: protocolGlyph(profile.protocol), color = if (isSelected) White else Muted, fontWeight = FontWeight.Bold, fontSize = if (leadingEmoji != null) 19.sp else 11.sp)
                         }
                         Spacer(Modifier.width(11.dp))
                         Column(Modifier.weight(1f)) {
@@ -1525,8 +1535,13 @@ private fun ProfilesScreen(
     configTarget?.let { target ->
         AlertDialog(onDismissRequest = { configTarget = null }, containerColor = Surface,
             title = { Text("Конфигурация", color = White) },
-            text = { Text(target.engineConfig?.takeIf { it.isNotBlank() } ?: target.raw, color = Muted, fontSize = 10.sp,
-                modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) },
+            text = {
+                val configText = target.engineConfig?.takeIf { it.isNotBlank() } ?: target.raw
+                val prettyConfig = remember(configText) { formatJsonForDisplay(configText) }
+                Text(highlightJson(prettyConfig), fontSize = 10.sp, lineHeight = 14.sp,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+            },
             confirmButton = { TextButton(onClick = {
                 val clip = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 clip.setPrimaryClip(ClipData.newPlainText("Helium config", target.engineConfig?.takeIf { it.isNotBlank() } ?: target.raw))
@@ -1899,15 +1914,48 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxWidth().height(104.dp).clip(RoundedCornerShape(12.dp)))
     } else {
-        Box(Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(12.dp))
-            .background(Surface2.copy(alpha = .82f)).border(1.dp, Muted.copy(alpha = .25f), RoundedCornerShape(12.dp)).padding(14.dp),
-            contentAlignment = Alignment.CenterStart) {
-            Column {
-                Text("HELIUM  /  SUBSCRIPTION", color = Muted, fontSize = 9.sp, letterSpacing = 1.4.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(5.dp))
-                Text("Информация о подписке", color = Muted, fontSize = 10.sp)
-            }
+        // No provider banner URL: do not render a misleading placeholder banner.
+    }
+}
+
+
+private fun formatJsonForDisplay(source: String): String {
+    val text = source.trim()
+    if (!(text.startsWith("{") || text.startsWith("["))) return source
+    return runCatching {
+        when {
+            text.startsWith("{") -> org.json.JSONObject(text).toString(2)
+            else -> org.json.JSONArray(text).toString(2)
         }
+    }.getOrDefault(source)
+}
+
+@Composable
+private fun highlightJson(source: String): androidx.compose.ui.text.AnnotatedString {
+    val keyColor = Color(0xFF8AB4F8)
+    val stringColor = Color(0xFFA8DDB0)
+    val numberColor = Color(0xFFE8B879)
+    val literalColor = Color(0xFFC7A6E8)
+    val punctuationColor = Muted
+    val regex = Regex("\"(?:\\\\.|[^\"\\\\])*\"(?=\\s*:)|\"(?:\\\\.|[^\"\\\\])*\"|-?\\b\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?\\b|\\b(?:true|false|null)\\b|[{}\\[\\]:,]")
+    return androidx.compose.ui.text.buildAnnotatedString {
+        var cursor = 0
+        regex.findAll(source).forEach { match ->
+            append(source.substring(cursor, match.range.first))
+            val token = match.value
+            val color = when {
+                token.startsWith("\"") && match.range.last + 1 < source.length && source.substring(match.range.last + 1).trimStart().startsWith(":") -> keyColor
+                token.startsWith("\"") -> stringColor
+                token.firstOrNull()?.isDigit() == true || token.startsWith("-") -> numberColor
+                token in listOf("true", "false", "null") -> literalColor
+                else -> punctuationColor
+            }
+            pushStyle(androidx.compose.ui.text.SpanStyle(color = color))
+            append(token)
+            pop()
+            cursor = match.range.last + 1
+        }
+        if (cursor < source.length) append(source.substring(cursor))
     }
 }
 
@@ -1993,7 +2041,7 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
             Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
                 Text("Тема оформления", color = White, fontWeight = FontWeight.Medium)
                 Text(
-                    when (themeMode) { "dark" -> "Тёмная"; "light" -> "Светлая"; "win98" -> "Windows 98"; "anime" -> "Аниме"; "clown" -> "БуГи-ВуГи!"; else -> "Как в системе" },
+                    when (themeMode) { "dark" -> "Тёмная"; "light" -> "Светлая"; "win98" -> "Windows 98"; "anime" -> "Аниме"; "clown" -> "Бугт-Вуги"; else -> "Как в системе" },
                     color = Muted, fontSize = 11.sp
                 )
                 Spacer(Modifier.height(10.dp))
@@ -2004,7 +2052,7 @@ private fun xrayEndpoint(settings: org.json.JSONObject, fallback: String): Strin
                         }
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("win98" to "Windows 98", "anime" to "Аниме", "clown" to "Клоунская").forEach { (id, label) ->
+                        listOf("win98" to "Windows 98", "anime" to "Аниме", "clown" to "Бугт-Вуги").forEach { (id, label) ->
                             ThemeChoice(id, label, themeMode == id, Modifier.weight(1f), onThemeModeChange)
                         }
                     }

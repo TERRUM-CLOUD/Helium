@@ -13,8 +13,8 @@ android {
         applicationId = "cloud.terrum.helium"
         minSdk = 24
         targetSdk = 37
-        versionCode = 29
-        versionName = "0.10.10-beta"
+        versionCode = 30
+        versionName = "0.10.11-beta"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
