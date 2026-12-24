@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.pager.HorizontalPager
@@ -50,6 +51,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.Image
@@ -113,6 +116,25 @@ private fun c(dark: Long, light: Long): Color {
         }
         return Color(chosen)
     }
+    if (HeliumPalette.dark && mode == "dark") {
+        val neumorphic = when (dark) {
+            0xFF090B0E -> 0xFF1B2029
+            0xFF12161C -> 0xFF222833
+            0xFF1A2028 -> 0xFF171C24
+            0xFFF2F2F2 -> 0xFFFF754F
+            0xFF89939F -> 0xFF929BA8
+            0xFFF2F5F7 -> 0xFFE9EDF3
+            0xFF111111 -> 0xFF1B2029
+            0xFF151515 -> 0xFF222833
+            0xFFE9E9E9 -> 0xFFFF754F
+            0xFF3A3A3A -> 0xFF303946
+            0xFFFFFFFF -> 0xFFFFA184
+            0xFF8A8A8A -> 0xFF9AA4B1
+            0xFF101010 -> 0xFF171B22
+            else -> dark
+        }
+        return Color(neumorphic)
+    }
     return Color(if (HeliumPalette.dark) dark else light)
 }
 private val Bg: Color get() = c(0xFF090B0E, 0xFFF2F4F7)
@@ -136,15 +158,23 @@ private fun RoundedCornerShape(size: Dp): Shape =
 private fun RoundedCornerShape(percent: Int): Shape =
     if (HeliumPalette.theme == "win98") androidx.compose.ui.graphics.RectangleShape else ComposeRoundedCornerShape(percent)
 
-/** Frosted glass without GPU backdrop capture: avoids recursive RenderNode crashes on some devices. */
+/** Soft neumorphic surface: layered tonal gradient and restrained raised shadow; no backdrop blur. */
 private fun Modifier.liquidGlass(shape: Shape): Modifier {
-    return if (HeliumPalette.theme == "win98") {
-        this.background(Color(0xFFC0C0C0), androidx.compose.ui.graphics.RectangleShape)
+    if (HeliumPalette.theme == "win98") {
+        return this.background(Color(0xFFC0C0C0), androidx.compose.ui.graphics.RectangleShape)
             .border(2.dp, Color(0xFFFFFFFF), androidx.compose.ui.graphics.RectangleShape)
             .border(3.dp, Color(0xFF404040), androidx.compose.ui.graphics.RectangleShape)
-    } else {
-        this.background(c(0xE51A1E24, 0xF0E7EAEE), shape)
     }
+    if (HeliumPalette.dark && HeliumPalette.theme == "dark") {
+        return this
+            .shadow(13.dp, shape, clip = false, ambientColor = Color(0x99080A0F), spotColor = Color(0xCC080A0F))
+            .background(
+                Brush.linearGradient(listOf(Color(0xFF29313D), Color(0xFF202630), Color(0xFF1D232D))),
+                shape
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.055f), shape)
+    }
+    return this.background(c(0xE51A1E24, 0xF0E7EAEE), shape)
 }
 
 class MainActivity : ComponentActivity() {
@@ -153,7 +183,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val storePrefs = getSharedPreferences("helium_store", MODE_PRIVATE)
         setContent {
-            var themeMode by remember { mutableStateOf(storePrefs.getString("theme_mode", "system") ?: "system") }
+            var themeMode by remember { mutableStateOf(storePrefs.getString("theme_mode", "dark") ?: "dark") }
             val systemDark = isSystemInDarkTheme()
             val dark = when (themeMode) { "light" -> false; "system" -> systemDark; else -> true }
             SideEffect {
@@ -387,6 +417,22 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
     var homePingText by remember { mutableStateOf("Пинг ещё не проверялся") }
     var homePingBusy by remember { mutableStateOf(false) }
     var pingAllBusy by remember { mutableStateOf(false) }
+    var showPingTargetDialog by remember { mutableStateOf(false) }
+    var pendingPingProfileId by remember { mutableStateOf<String?>(null) }
+    var pendingPingAll by remember { mutableStateOf(false) }
+    var pendingPingTarget by remember { mutableStateOf<String?>(null) }
+    val pingEndpointPrefs = remember { context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE) }
+    var pingEndpointLines by remember {
+        mutableStateOf(pingEndpointPrefs.getString("ping_endpoints", "Telegram|https://telegram.org/\\nYouTube|https://www.youtube.com/generate_204\\nDiscord|https://discord.com/app\\nCloudflare|https://cp.cloudflare.com/") ?: "")
+    }
+    val pingEndpoints = remember(pingEndpointLines) {
+        pingEndpointLines.lines().mapNotNull { line ->
+            val parts = line.split("|", limit = 2)
+            val label = parts.getOrNull(0)?.trim().orEmpty()
+            val url = parts.getOrNull(1)?.trim().orEmpty()
+            if (label.isNotBlank() && url.startsWith("https://", true)) label to url else null
+        }
+    }
     val pingResults = remember { mutableStateMapOf<String, XrayBridge.ProbeResult>() }
     var downloadBps by remember { mutableStateOf(0L) }
     var uploadBps by remember { mutableStateOf(0L) }
@@ -396,7 +442,8 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
     /** Probes run in a separate process, so they work with the VPN on and go around it. */
     suspend fun runPings(
         targets: List<Profile>, timeoutSeconds: Int,
-        onEach: (Int, XrayBridge.ProbeResult) -> Unit = { _, _ -> }
+        onEach: (Int, XrayBridge.ProbeResult) -> Unit = { _, _ -> },
+        targetOverride: String? = null
     ): List<XrayBridge.ProbeResult> {
         val assetDir = withContext(Dispatchers.IO) { XrayGeoData.ensure(context).absolutePath }
         val pingPrefs = context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE)
@@ -412,7 +459,7 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
             context, targets, assetDir, timeoutSeconds, onEach,
             pingPrefs.getInt("ping_batch_size", 5),
             pingPrefs.getString("ping_type", "http") ?: "http",
-            subscriptionTarget ?: (pingPrefs.getString("ping_target", "https://cp.cloudflare.com/") ?: "https://cp.cloudflare.com/"),
+            targetOverride ?: subscriptionTarget ?: (pingPrefs.getString("ping_target", "https://cp.cloudflare.com/") ?: "https://cp.cloudflare.com/"),
             pingPrefs.getString("ping_http_method", "HEAD") ?: "HEAD"
         )
     }
@@ -588,6 +635,53 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
             }
         }
     }
+    if (showPingTargetDialog) {
+        AlertDialog(
+            onDismissRequest = { showPingTargetDialog = false },
+            title = { Text("Выбрать цель пинга", color = White) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    pingEndpoints.forEach { (label, url) ->
+                        TextButton(
+                            onClick = {
+                                showPingTargetDialog = false
+                                val all = pendingPingAll
+                                pendingPingAll = false
+                                val p = profiles.firstOrNull { it.id == (pendingPingProfileId ?: selectedProfile) }
+                                pendingPingProfileId = null
+                                if (!homePingBusy && all && profiles.isNotEmpty()) scope.launch {
+                                    homePingBusy = true
+                                    homePingText = "Проверяем ${profiles.size} серверов → $label…"
+                                    try {
+                                        val targets = profiles.toList()
+                                        targets.forEach { pingingIds[it.id] = true }
+                                        val results = runPings(targets, pingEndpointPrefs.getInt("ping_timeout_seconds", 5), { index, result -> pingResults[targets[index].id] = result }, url)
+                                        homePingText = "$label: доступно ${results.count { it.success }} из ${results.size}"
+                                    } catch (e: Exception) { homePingText = "Ошибка проверки: ${e.message ?: e.javaClass.simpleName}" }
+                                    finally { profiles.forEach { pingingIds.remove(it.id) }; homePingBusy = false }
+                                } else if (p == null) homePingText = "Сначала выберите сервер"
+                                else if (!homePingBusy) scope.launch {
+                                    homePingBusy = true
+                                    homePingText = "Проверяем ${p.name} → $label…"
+                                    try {
+                                        val result = runPings(listOf(p), pingEndpointPrefs.getInt("ping_timeout_seconds", 5), targetOverride = url).first()
+                                        homePingText = if (result.success) "$label: ${result.delayMs} мс" else "$label: нет ответа"
+                                    } catch (e: Exception) { homePingText = "Ошибка проверки: ${e.message ?: e.javaClass.simpleName}" }
+                                    finally { homePingBusy = false }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(label, color = White) }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showPingTargetDialog = false }) { Text("Закрыть", color = Accent) } },
+            containerColor = c(0xFF20252D, 0xFFF0F1F4),
+            titleContentColor = White,
+            textContentColor = White
+        )
+    }
+
     Surface(Modifier.fillMaxSize(), color = if (themeMode == "anime") Color.Transparent else Bg) {
         Box(Modifier.fillMaxSize()) {
                 HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 1) { page ->
@@ -601,6 +695,7 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                         notice = if (vpnMessage.isNotBlank()) vpnMessage else notice,
                         connectionState = vpnState, onConnect = { requestVpnConnection() }, onDisconnect = { stopVpnConnection() },
                         pingText = homePingText, pingBusy = homePingBusy, proMode = proMode,
+                        onProModeChange = { enabled -> proMode = enabled; context.getSharedPreferences("helium_store", Context.MODE_PRIVATE).edit().putBoolean("pro_mode", enabled).apply() },
                         downloadBps = downloadBps, uploadBps = uploadBps, downloadHistory = downloadHistory.toList(), uploadHistory = uploadHistory.toList(),
                         publicIp = publicIp, activePresetName = activePresetName,
                         onPing = {
@@ -611,6 +706,24 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                                 try {
                                     val result = runPings(listOf(p), context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE).getInt("ping_timeout_seconds", 5)).first()
                                     homePingText = if (result.success) "Пинг: ${result.delayMs} мс" else "Сервер недоступен: ${result.error ?: "нет ответа"}"
+                                } catch (e: Exception) { homePingText = "Ошибка проверки: ${e.message ?: e.javaClass.simpleName}" }
+                                finally { homePingBusy = false }
+                            }
+                        },
+                        onPingTargetPicker = {
+                            pendingPingProfileId = selectedProfile
+                            pingEndpointLines = pingEndpointPrefs.getString("ping_endpoints", pingEndpointLines) ?: pingEndpointLines
+                            showPingTargetDialog = true
+                        },
+                        onPingTargetSelected = { target ->
+                            val p = profiles.firstOrNull { it.id == selectedProfile }
+                            if (p != null && !homePingBusy) scope.launch {
+                                homePingBusy = true
+                                homePingText = "Проверяем ${p.name} → $target…"
+                                try {
+                                    val url = pingEndpoints.firstOrNull { it.first == target }?.second ?: target
+                                    val result = runPings(listOf(p), context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE).getInt("ping_timeout_seconds", 5), targetOverride = url).first()
+                                    homePingText = if (result.success) "$target: ${result.delayMs} мс" else "$target: нет ответа"
                                 } catch (e: Exception) { homePingText = "Ошибка проверки: ${e.message ?: e.javaClass.simpleName}" }
                                 finally { homePingBusy = false }
                             }
@@ -632,9 +745,9 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                                     val chosen: Profile? = if (preset.strategy == "selected") {
                                         candidates.firstOrNull { it.id == selectedProfile }
                                     } else {
-                                        val results = runPings(candidates, preset.timeoutSeconds) { index, result ->
+                                        val results = runPings(candidates, preset.timeoutSeconds, onEach = { index, result ->
                                             candidates.getOrNull(index)?.let { pingResults[it.id] = result }
-                                        }
+                                        })
                                         val bestIndex = results.indices.filter { results[it].success && results[it].delayMs != null }
                                             .minByOrNull { results[it].delayMs!! }
                                         bestIndex?.let { candidates[it] }
@@ -673,10 +786,10 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                                 targets.forEach { pingingIds[it.id] = true }
                                 homePingText = "Проверяем ${targets.size} конфигураций…"
                                 try {
-                                    val results = runPings(targets, context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE).getInt("ping_timeout_seconds", 5)) { index, result ->
+                                    val results = runPings(targets, context.getSharedPreferences("helium_vpn", Context.MODE_PRIVATE).getInt("ping_timeout_seconds", 5), onEach = { index, result ->
                                         pingResults[targets[index].id] = result
                                         pingingIds.remove(targets[index].id)
-                                    }
+                                    })
                                     val ok = results.count { it.success }
                                     val best = results.indices.filter { results[it].success && results[it].delayMs != null }
                                         .minByOrNull { results[it].delayMs!! }
@@ -691,6 +804,12 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                                     pingAllBusy = false
                                 }
                             }
+                        },
+                        onPingAllLongPress = {
+                            pendingPingAll = true
+                            pendingPingProfileId = null
+                            pingEndpointLines = pingEndpointPrefs.getString("ping_endpoints", pingEndpointLines) ?: pingEndpointLines
+                            showPingTargetDialog = true
                         },
                         onSelect = {
                             val chosen = profiles.firstOrNull { profile -> profile.id == it }
@@ -711,6 +830,11 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                                 selectedProfile = profiles.firstOrNull()?.id
                                 store.saveSelectedProfileId(selectedProfile)
                             }
+                        },
+                        onPingProfileLongPress = { profile ->
+                            pendingPingProfileId = profile.id
+                            pingEndpointLines = pingEndpointPrefs.getString("ping_endpoints", pingEndpointLines) ?: pingEndpointLines
+                            showPingTargetDialog = true
                         },
                         onPingProfile = { profile ->
                             if (pingingIds[profile.id] != true) scope.launch {
@@ -800,32 +924,6 @@ fun HeliumApp(context: Context, themeMode: String, onThemeModeChange: (String) -
                     )
                 }
                 }
-            if (selectedTab == 0) Row(
-                Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding().padding(horizontal = 22.dp, vertical = 10.dp).padding(horizontal = 4.dp, vertical = 3.dp),
-                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("²", color = White, fontSize = 8.sp, lineHeight = 8.sp, modifier = Modifier.align(Alignment.Start))
-                            Text("He", color = White, fontSize = 19.sp, fontWeight = FontWeight.Bold, lineHeight = 19.sp)
-                        }
-                    }
-                    Column {
-                        Text("HELIUM", fontSize = 21.sp, fontWeight = FontWeight.Light, letterSpacing = 4.sp, color = White)
-                    }
-                }
-                Row(Modifier.padding(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    listOf(false to "MIN", true to "PRO").forEach { (isPro, label) ->
-                        Box(Modifier.clip(RoundedCornerShape(percent = 50)).clickable {
-                            proMode = isPro
-                            context.getSharedPreferences("helium_store", Context.MODE_PRIVATE).edit().putBoolean("pro_mode", isPro).apply()
-                        }.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                            Text(label, color = if (proMode == isPro) White else Muted, fontSize = 10.sp, fontWeight = if (proMode == isPro) FontWeight.Bold else FontWeight.Normal)
-                        }
-                    }
-                }
-            }
             BoxWithConstraints(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp).height(68.dp)
@@ -943,7 +1041,7 @@ fun HomeScreen(
     connectionState: String, onConnect: () -> Unit, onDisconnect: () -> Unit,
     pingText: String, pingBusy: Boolean, proMode: Boolean,
     downloadBps: Long, uploadBps: Long, downloadHistory: List<Long>, uploadHistory: List<Long>,
-    publicIp: String = "—", activePresetName: String? = null, onPing: () -> Unit
+    publicIp: String = "—", activePresetName: String? = null, onPing: () -> Unit, onPingTargetPicker: () -> Unit = {}, onPingTargetSelected: (String) -> Unit = {}, onProModeChange: (Boolean) -> Unit = {}
 ) {
     var chartRange by remember { mutableStateOf("5м") }
     val chartPoints = when (chartRange) { "15м" -> 450; "30м" -> 900; "1ч" -> 1800; else -> 150 }
@@ -956,18 +1054,36 @@ fun HomeScreen(
         "DISCONNECTING" -> "Отключаемся…"
         "PAUSED" -> "На паузе"
         "ERROR" -> "Не удалось подключиться"
-        else -> "Не подключено"
+        else -> "Нажмите, чтобы подключиться"
     }
-    val statusColor = if (connected) c(0xFFE6E6E6, 0xFF2B3138) else if (connectionState == "ERROR") c(0xFFB8B8B8, 0xFF5C646E) else Muted
+    val statusColor = if (connected) Accent else if (connectionState == "ERROR") c(0xFFB8B8B8, 0xFF5C646E) else Muted
     val powerFill by animateColorAsState(if (connected) PowerOn else PowerOff, tween(400), label = "powerFill")
     val powerBorder by animateColorAsState(if (connected) PowerOnBorder else PowerOffBorder, tween(400), label = "powerBorder")
     val powerText by animateColorAsState(if (connected) PowerOnText else PowerOffText, tween(400), label = "powerText")
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 94.dp, bottom = 104.dp, start = 20.dp, end = 20.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 104.dp, start = 20.dp, end = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("²", color = White, fontSize = 8.sp, lineHeight = 8.sp, modifier = Modifier.align(Alignment.Start))
+                        Text("He", color = White, fontSize = 18.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp)
+                    }
+                }
+                Text("HELIUM", fontSize = 20.sp, fontWeight = FontWeight.Light, letterSpacing = 4.sp, color = White)
+            }
+            Row(Modifier.padding(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                listOf(false to "MIN", true to "PRO").forEach { (isPro, label) ->
+                    Box(Modifier.clip(RoundedCornerShape(percent = 50)).clickable { onProModeChange(isPro) }.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        Text(label, color = if (proMode == isPro) White else Muted, fontSize = 10.sp, fontWeight = if (proMode == isPro) FontWeight.Bold else FontWeight.Normal)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
 
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 22.dp),
@@ -979,16 +1095,31 @@ fun HomeScreen(
                 animationSpec = infiniteRepeatable(tween(5200, easing = LinearEasing), RepeatMode.Restart),
                 label = "electronOrbit"
             )
+            val powerScale by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (busy) 0.965f else 1f,
+                animationSpec = tween(420, easing = FastOutSlowInEasing),
+                label = "powerScale"
+            )
+            val breathe by rememberInfiniteTransition(label = "powerBreathing").animateFloat(
+                initialValue = 0.985f, targetValue = 1.015f,
+                animationSpec = infiniteRepeatable(tween(1900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "powerBreathe"
+            )
             Box(contentAlignment = Alignment.Center, modifier = Modifier.size(188.dp)) {
-                if (connected) {
+                if (connected || busy) {
                     androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
                         val center = Offset(size.width / 2f, size.height / 2f)
+                        drawCircle(
+                            color = Accent.copy(alpha = if (connected) .13f else .07f),
+                            radius = size.minDimension * .47f,
+                            style = Stroke(width = 1.2.dp.toPx())
+                        )
                         val rx = size.width * .42f
                         val ry = size.height * .17f
                         listOf(0f, 60f, 120f).forEach { tilt ->
                             rotate(tilt, center) {
                                 drawOval(
-                                    color = Accent.copy(alpha = .30f),
+                                    color = Accent.copy(alpha = .42f),
                                     topLeft = Offset(center.x - rx, center.y - ry),
                                     size = Size(rx * 2f, ry * 2f),
                                     style = Stroke(width = 1.dp.toPx())
@@ -1009,8 +1140,19 @@ fun HomeScreen(
                 if (busy) CircularProgressIndicator(Modifier.size(142.dp), color = Muted, strokeWidth = 2.dp)
                 Box(
                     Modifier.size(118.dp)
-                        .background(powerFill, CircleShape)
-                        .border(1.5.dp, powerBorder, CircleShape)
+                        .graphicsLayer {
+                            val scale = powerScale * if (connected) breathe else 1f
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                        .shadow(18.dp, CircleShape, clip = false, ambientColor = Color(0xAA080A0F), spotColor = Color(0xCC080A0F))
+                        .background(
+                            Brush.linearGradient(
+                                if (connected) listOf(Color(0xFFFF946F), Color(0xFFE95F3E))
+                                else listOf(Color(0xFF2A323F), Color(0xFF1B212B))
+                            ), CircleShape
+                        )
+                        .border(1.dp, if (connected) Color(0xFFFFB49A).copy(alpha = .75f) else Color.White.copy(alpha = .08f), CircleShape)
                         .clip(CircleShape)
                         .clickable(enabled = !busy && profile != null, onClick = action),
                     contentAlignment = Alignment.Center
@@ -1023,8 +1165,26 @@ fun HomeScreen(
             }
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.size(8.dp).background(statusColor, CircleShape))
+                Box(Modifier.size(8.dp).background(if (connected) Accent else statusColor, CircleShape))
                 Text(statusText, color = if (connected) c(0xFFEAEAEA, 0xFF20252B) else White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                if (connected) {
+                    Text("·", color = Muted, fontSize = 14.sp)
+                    Text(
+                        when {
+                            pingBusy -> "Проверка…"
+                            pingText.startsWith("Пинг:") -> "Пинг · ${pingText.removePrefix("Пинг:").trim()}"
+                            else -> "Пинг"
+                        },
+                        color = Accent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.combinedClickable(
+                            enabled = !pingBusy,
+                            onClick = onPing,
+                            onLongClick = onPingTargetPicker
+                        )
+                    )
+                }
             }
             Spacer(Modifier.height(7.dp))
             Spacer(Modifier.height(16.dp))
@@ -1033,11 +1193,11 @@ fun HomeScreen(
                     .clickable(onClick = onChoose).padding(horizontal = 14.dp, vertical = 13.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("◎", color = Accent, fontSize = 20.sp)
+                Text(profile?.let { leadingServerEmoji(it.name) ?: "◎" } ?: "◎", color = Accent, fontSize = 20.sp)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text("СЕРВЕР", color = Muted, fontSize = 8.sp, letterSpacing = 1.3.sp)
-                    Text(profile?.name ?: "Выбрать сервер", color = White, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    Text(profile?.let { displayServerName(it.name) } ?: "Выбрать сервер", color = White, fontSize = 13.sp, fontWeight = FontWeight.Medium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (profile != null) {
                         Text("${profile.protocol.uppercase()}  ·  ${profile.address}", color = Muted, fontSize = 10.sp,
@@ -1093,32 +1253,17 @@ fun HomeScreen(
                 Text(notice, color = c(0xFFBDBDBD, 0xFF4F5762), fontSize = 10.sp, lineHeight = 14.sp,
                     modifier = Modifier.fillMaxWidth(), maxLines = 6, overflow = TextOverflow.Ellipsis)
             }
-            if (proMode) {
-            Spacer(Modifier.height(16.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("ЗАДЕРЖКА", color = Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        if (pingBusy) PingPulse()
-                        Text(pingText, color = if (pingText.startsWith("Ошибка") || pingText.startsWith("Сервер недоступен")) c(0xFFBDBDBD, 0xFF4F5762) else White,
-                            fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                TextButton(onClick = onPing, enabled = !pingBusy) {
-                    Text(if (pingBusy) "ПРОВЕРКА…" else "ПИНГ", color = Accent, fontSize = 10.sp)
-                }
-            }
-            }
+
         }
 
         if (proMode) {
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.weight(1f).background(Surface, RoundedCornerShape(18.dp)).padding(15.dp)) {
+            Column(Modifier.weight(1f).liquidGlass(RoundedCornerShape(18.dp)).padding(15.dp)) {
                 Text("СЕРВЕРЫ", color = Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
                 Spacer(Modifier.height(5.dp)); Text(count.toString(), color = White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
             }
-            Column(Modifier.weight(1f).background(Surface, RoundedCornerShape(18.dp)).padding(15.dp)) {
+            Column(Modifier.weight(1f).liquidGlass(RoundedCornerShape(18.dp)).padding(15.dp)) {
                 Text("ПОДПИСКИ", color = Muted, fontSize = 9.sp, letterSpacing = 1.2.sp)
                 Spacer(Modifier.height(5.dp)); Text(subscriptionCount.toString(), color = White, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
             }
@@ -1210,9 +1355,9 @@ private fun ProfilesScreen(
     profiles: List<Profile>, subscriptions: List<Subscription>, selected: String?, proMode: Boolean,
     presets: List<ConnectionPreset>, activePresetName: String? = null, onRunPreset: (ConnectionPreset) -> Unit,
     pingResults: Map<String, XrayBridge.ProbeResult>, pingingIds: Map<String, Boolean>, pingAllBusy: Boolean, sortMode: String,
-    onSortChange: (String) -> Unit, onPingAll: () -> Unit,
+    onSortChange: (String) -> Unit, onPingAll: () -> Unit, onPingAllLongPress: () -> Unit,
     onSelect: (String) -> Unit, onImport: () -> Unit, onSubscribe: () -> Unit,
-    onDelete: (String) -> Unit, onPingProfile: (Profile) -> Unit, onConnectProfile: (Profile) -> Unit, onTestSubscription: (Subscription) -> Unit,
+    onDelete: (String) -> Unit, onPingProfile: (Profile) -> Unit, onPingProfileLongPress: (Profile) -> Unit, onConnectProfile: (Profile) -> Unit, onTestSubscription: (Subscription) -> Unit,
     onRefresh: (Subscription) -> Unit, onDeleteSubscription: (Subscription) -> Unit
 ) {
     var deleteTarget by remember { mutableStateOf<Profile?>(null) }
@@ -1221,6 +1366,7 @@ private fun ProfilesScreen(
     var qrTarget by remember { mutableStateOf<Profile?>(null) }
     val context = LocalContext.current
     var deleteSubTarget by remember { mutableStateOf<Subscription?>(null) }
+    var subscriptionMenuTarget by remember { mutableStateOf<Subscription?>(null) }
     var expandedProfile by remember { mutableStateOf<String?>(null) }
     var expandedSubscription by remember { mutableStateOf<String?>(null) }
     var filtersExpanded by remember { mutableStateOf(false) }
@@ -1243,10 +1389,11 @@ private fun ProfilesScreen(
     val transportOptions = listOf("Все") + profiles.map { extractProfileDetails(it).transport }.distinct().sorted()
     // Re-sort immediately after each result arrives, including while Ping All is still running.
     val orderResults = pingResults
-    val displayedProfiles = remember(profiles, pingResults, sortMode, searchText, protocolFilter, transportFilter, availabilityFilter) {
-        val filtered = profiles.filter { p ->
+    val standaloneProfiles = profiles.filter { it.sourceId == null }
+    val displayedProfiles = remember(standaloneProfiles, pingResults, sortMode, searchText, protocolFilter, transportFilter, availabilityFilter) {
+        val filtered = standaloneProfiles.filter { p ->
             val d = extractProfileDetails(p)
-            val queryMatch = searchText.isBlank() || listOf(p.name, p.address, d.protocol, d.transport, d.security, d.endpoint)
+            val queryMatch = searchText.isBlank() || listOf(displayServerName(p.name), p.name, p.address, d.protocol, d.transport, d.security, d.endpoint)
                 .any { it.contains(searchText.trim(), ignoreCase = true) }
             val normalizeProtocol: (String) -> String = { value -> when (value.trim().replace(Regex("[^A-Za-z0-9]"), "").uppercase()) { "VMESS" -> "vmess"; "VLESS" -> "vless"; "TROJAN" -> "trojan"; "SHADOWSOCKS", "SS" -> "shadowsocks"; "HYSTERIA2", "HY2" -> "hysteria2"; "TUIC" -> "tuic"; "WIREGUARD", "WG" -> "wireguard"; else -> value.trim().lowercase() } }
             val protocolMatch = protocolFilter == "Все" || normalizeProtocol(d.protocol) == normalizeProtocol(protocolFilter) || normalizeProtocol(p.protocol) == normalizeProtocol(protocolFilter)
@@ -1283,7 +1430,7 @@ private fun ProfilesScreen(
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 Box(Modifier.size(34.dp).clip(CircleShape).background(c(0xFF242A32, 0xFFE7E9ED))
-                    .clickable(enabled = !pingAllBusy && profiles.isNotEmpty(), onClick = onPingAll), contentAlignment = Alignment.Center) {
+                    .combinedClickable(enabled = !pingAllBusy && profiles.isNotEmpty(), onClick = onPingAll, onLongClick = onPingAllLongPress), contentAlignment = Alignment.Center) {
                     if (pingAllBusy) PingPulse() else Text("↻", color = White, fontSize = 19.sp, fontWeight = FontWeight.Medium)
                 }
                 TextButton(onClick = { filtersExpanded = !filtersExpanded }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)) {
@@ -1402,7 +1549,14 @@ private fun ProfilesScreen(
                             }
                             if (proMode) {
                                 IconAction("↻", "Обновить подписку", onClick = { onRefresh(sub) })
-                                IconAction("⋯", "Действия подписки", onClick = { expandedSubscription = if (expanded) null else sub.id })
+                                Box {
+                                    IconAction("⋯", "Действия подписки", onClick = { subscriptionMenuTarget = sub })
+                                    DropdownMenu(expanded = subscriptionMenuTarget?.id == sub.id, onDismissRequest = { subscriptionMenuTarget = null }) {
+                                        DropdownMenuItem(text = { Text("Проверить подписку") }, onClick = { onTestSubscription(sub); subscriptionMenuTarget = null })
+                                        DropdownMenuItem(text = { Text("Обновить подписку") }, onClick = { onRefresh(sub); subscriptionMenuTarget = null })
+                                        DropdownMenuItem(text = { Text("Удалить подписку") }, onClick = { deleteSubTarget = sub; subscriptionMenuTarget = null })
+                                    }
+                                }
                             } else {
                                 TextButton(onClick = { onRefresh(sub) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
                                     Text("Обновить", color = Muted, fontSize = 10.sp)
@@ -1430,6 +1584,92 @@ private fun ProfilesScreen(
                                     TextButton(onClick = { onRefresh(sub) }) { Text("Обновить", color = White, fontSize = 10.sp) }
                                     TextButton(onClick = { deleteSubTarget = sub }) { Text("Удалить", color = Muted, fontSize = 10.sp) }
                                 }
+                                val subscriptionProfiles = profiles.filter { it.sourceId == sub.id }
+                                if (subscriptionProfiles.isNotEmpty()) {
+                                    HorizontalDivider(color = c(0xFF252A32, 0xFFDCE0E5))
+                                    Text("СЕРВЕРА ПОДПИСКИ · ${subscriptionProfiles.size}", color = Muted, fontSize = 9.sp, letterSpacing = .8.sp)
+                                    subscriptionProfiles.forEach { server ->
+                                        val serverDetails = remember(server.raw, server.protocol, server.address) { extractProfileDetails(server) }
+                                        val serverExpanded = expandedProfile == server.id
+                                        val serverPing = pingResults[server.id]
+                                        Column(
+                                            Modifier.fillMaxWidth()
+                                                .clip(RoundedCornerShape(11.dp))
+                                                .background(if (server.id == selected) c(0x28252B33, 0x55E9EDF2) else Color.Transparent)
+                                                .border(1.dp, if (server.id == selected) c(0xFF59616B, 0xFFCCD2DA) else c(0x222F3742, 0x22AEB6C1), RoundedCornerShape(11.dp))
+                                        ) {
+                                            Row(
+                                                Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(Modifier.size(if (proMode) 34.dp else 30.dp).clip(RoundedCornerShape(9.dp)).background(c(0xFF1A1E24, 0xFFEDF0F3)), contentAlignment = Alignment.Center) {
+                                                    val flag = leadingServerEmoji(server.name)
+                                                    Text(flag ?: protocolGlyph(server.protocol), color = Muted, fontSize = if (flag != null) 18.sp else 10.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                                Spacer(Modifier.width(8.dp))
+                                                Column(Modifier.weight(1f).clickable { onSelect(server.id) }) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                        Text(displayServerName(server.name), color = White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        if (server.id == selected) Text("●", color = Accent, fontSize = 8.sp)
+                                                    }
+                                                    Text(if (proMode) "${serverDetails.protocol} · ${serverDetails.transport} · ${serverDetails.security}" else serverDetails.protocol,
+                                                        color = Muted, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    if (proMode) Text(serverDetails.endpoint, color = Muted, fontSize = 8.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                }
+                                                Spacer(Modifier.width(5.dp))
+                                                if (pingingIds[server.id] == true) {
+                                                    PingPulse()
+                                                } else if (serverPing != null) {
+                                                    Text(if (serverPing.success && serverPing.delayMs != null) "${serverPing.delayMs} ms" else "N/A",
+                                                        color = if (serverPing.success) White else Muted, fontSize = 9.sp, fontWeight = FontWeight.Medium)
+                                                }
+                                                Text("Пинг", color = Accent, fontSize = 9.sp,
+                                                    modifier = Modifier.combinedClickable(
+                                                        onClick = { onPingProfile(server) },
+                                                        onLongClick = { onPingProfileLongPress(server) }
+                                                    ).padding(horizontal = 5.dp, vertical = 7.dp))
+                                                if (proMode) {
+                                                    Box(Modifier.clip(RoundedCornerShape(8.dp)).background(Surface2).clickable {
+                                                        expandedProfile = if (serverExpanded) null else server.id
+                                                    }.padding(horizontal = 7.dp, vertical = 6.dp)) {
+                                                        Text(if (serverExpanded) "−" else "+", color = Muted, fontSize = 12.sp)
+                                                    }
+                                                }
+                                                Box {
+                                                    IconAction("⋮", "Действия сервера", onClick = { menuTarget = server })
+                                                    DropdownMenu(expanded = menuTarget?.id == server.id, onDismissRequest = { menuTarget = null }) {
+                                                        DropdownMenuItem(text = { Text("Удалить") }, onClick = { deleteTarget = server; menuTarget = null })
+                                                        DropdownMenuItem(text = { Text("Показать конфиг") }, onClick = { configTarget = server; menuTarget = null })
+                                                        DropdownMenuItem(text = { Text("Пинг") }, onClick = { onPingProfile(server); menuTarget = null })
+                                                        DropdownMenuItem(text = { Text("Проверить подключение") }, onClick = { onConnectProfile(server); menuTarget = null })
+                                                        DropdownMenuItem(text = { Text("Скопировать URL") }, onClick = {
+                                                            val clip = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                                            clip.setPrimaryClip(ClipData.newPlainText("Helium server URL", server.raw)); menuTarget = null
+                                                        })
+                                                        DropdownMenuItem(text = { Text("Показать QR-код") }, onClick = { qrTarget = server; menuTarget = null })
+                                                    }
+                                                }
+                                            }
+                                            if (proMode && serverExpanded) {
+                                                HorizontalDivider(color = c(0xFF2A3038, 0xFFDADFE5))
+                                                Column(Modifier.fillMaxWidth().padding(11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                                                        InfoChip("ПРОТОКОЛ", serverDetails.protocol, Modifier.weight(1f))
+                                                        InfoChip("ТРАНСПОРТ", serverDetails.transport, Modifier.weight(1f))
+                                                        InfoChip("ЗАЩИТА", serverDetails.security, Modifier.weight(1f))
+                                                    }
+                                                    DetailLine("Адрес", serverDetails.endpoint)
+                                                    DetailLine("Шифрование", serverDetails.encryption)
+                                                    DetailLine("TLS / Reality", serverDetails.tlsDetails)
+                                                    DetailLine("Flow", serverDetails.flow)
+                                                    DetailLine("SNI", serverDetails.serverName)
+                                                    DetailLine("Fingerprint", serverDetails.fingerprint)
+                                                    DetailLine("DNS", dnsSummary(server.engineConfig))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1456,7 +1696,7 @@ private fun ProfilesScreen(
                         Spacer(Modifier.width(11.dp))
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text(profile.name, color = White, fontWeight = FontWeight.SemiBold, fontSize = if (proMode) 14.sp else 13.sp,
+                                Text(displayServerName(profile.name), color = White, fontWeight = FontWeight.SemiBold, fontSize = if (proMode) 14.sp else 13.sp,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (isSelected) Text("●", color = White, fontSize = 8.sp)
                             }
@@ -1479,6 +1719,15 @@ private fun ProfilesScreen(
                                 fontWeight = FontWeight.Medium
                             )
                         }
+                        Text(
+                            "Пинг",
+                            color = Accent,
+                            fontSize = 9.sp,
+                            modifier = Modifier.combinedClickable(
+                                onClick = { onPingProfile(profile) },
+                                onLongClick = { onPingProfileLongPress(profile) }
+                            ).padding(horizontal = 5.dp, vertical = 7.dp)
+                        )
                         if (proMode) {
                             Box(
                                 Modifier.clip(RoundedCornerShape(9.dp))
@@ -1563,7 +1812,7 @@ private fun ProfilesScreen(
                 val qr = remember(target.id) { createQrBitmap(target.raw) }
                 if (qr != null) Image(bitmap = qr.asImageBitmap(), contentDescription = "QR-код конфигурации", modifier = Modifier.size(220.dp).background(Color.White).padding(8.dp))
                 else Text("Не удалось сформировать QR-код", color = Muted)
-                Text(target.name, color = White, fontSize = 12.sp)
+                Text(displayServerName(target.name), color = White, fontSize = 12.sp)
             } },
             confirmButton = { TextButton(onClick = {
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, target.raw)
@@ -1574,7 +1823,7 @@ private fun ProfilesScreen(
     deleteTarget?.let { target ->
         AlertDialog(onDismissRequest = { deleteTarget = null }, containerColor = Surface,
             title = { Text("Удалить конфигурацию?", color = White) },
-            text = { Text("Конфигурация «${target.name}» будет удалена из списка. Это действие нельзя отменить.", color = Muted) },
+            text = { Text("Конфигурация «${displayServerName(target.name)}» будет удалена из списка. Это действие нельзя отменить.", color = Muted) },
             confirmButton = { TextButton(onClick = { onDelete(target.id); deleteTarget = null }) { Text("Удалить", color = White) } },
             dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Отмена", color = Muted) } })
     }
@@ -1718,13 +1967,36 @@ private data class ProfileDetails(
 private fun leadingServerEmoji(name: String): String? {
     val value = name.trimStart()
     if (value.isEmpty()) return null
-    val match = Regex("^\\\\X").find(value)?.value ?: return null
-    val hasEmojiCodePoint = match.codePoints().toArray().any { cp ->
-        cp in 0x1F000..0x1FAFF || cp in 0x2600..0x27BF ||
-            cp in 0x1F1E6..0x1F1FF || Character.getType(cp) == Character.OTHER_SYMBOL.toInt()
+    val cps = value.codePoints().toArray()
+    if (cps.isEmpty()) return null
+    fun isEmojiBase(cp: Int): Boolean = cp in 0x1F000..0x1FAFF || cp in 0x2600..0x27BF ||
+        cp in 0x1F1E6..0x1F1FF || Character.getType(cp) == Character.OTHER_SYMBOL.toInt()
+    if (!isEmojiBase(cps[0])) return null
+    var end = Character.charCount(cps[0])
+    var i = 1
+    // Regional-indicator flags consist of exactly two regional indicator code points.
+    if (cps[0] in 0x1F1E6..0x1F1FF && i < cps.size && cps[i] in 0x1F1E6..0x1F1FF) {
+        end += Character.charCount(cps[i]); i++
     }
-    return match.takeIf { hasEmojiCodePoint }
+    while (i < cps.size) {
+        val cp = cps[i]
+        if (cp == 0xFE0F || cp == 0xFE0E || cp in 0x1F3FB..0x1F3FF || cp == 0x20E3) {
+            end += Character.charCount(cp); i++; continue
+        }
+        if (cp == 0x200D && i + 1 < cps.size) {
+            end += Character.charCount(cp) + Character.charCount(cps[i + 1]); i += 2; continue
+        }
+        break
+    }
+    return value.substring(0, end)
 }
+
+private fun displayServerName(name: String): String {
+    val trimmed = name.trim()
+    val emoji = leadingServerEmoji(trimmed) ?: return trimmed
+    return trimmed.removePrefix(emoji).trimStart(' ', '-', '—', '|', '·', ':').ifBlank { "Без названия" }
+}
+
 
 private fun protocolGlyph(protocol: String): String = when (protocol.uppercase()) {
     "VLESS" -> "VL"; "VMESS" -> "VM"; "TROJAN" -> "TR"; "SHADOWSOCKS" -> "SS"
@@ -2026,6 +2298,7 @@ private fun highlightJson(source: String): androidx.compose.ui.text.AnnotatedStr
     var noiseDelay by remember { mutableStateOf(vpnPrefs.getString("udp_noise_delay", "10-20") ?: "10-20") }
     var pingType by remember { mutableStateOf(vpnPrefs.getString("ping_type", "http") ?: "http") }
     var pingTarget by remember { mutableStateOf(vpnPrefs.getString("ping_target", "https://cp.cloudflare.com/") ?: "https://cp.cloudflare.com/") }
+    var pingEndpointsConfig by remember { mutableStateOf(vpnPrefs.getString("ping_endpoints", "Telegram|https://telegram.org/\\nYouTube|https://www.youtube.com/generate_204\\nDiscord|https://discord.com/app\\nCloudflare|https://cp.cloudflare.com/") ?: "") }
     var pingHttpMethod by remember { mutableStateOf(vpnPrefs.getString("ping_http_method", "HEAD") ?: "HEAD") }
     var pingSource by remember { mutableStateOf(vpnPrefs.getString("ping_source", "custom") ?: "custom") }
     var dnsMode by remember { mutableStateOf(vpnPrefs.getString("dns_mode", "subscription") ?: "subscription") }
@@ -2105,6 +2378,19 @@ private fun highlightJson(source: String): androidx.compose.ui.text.AnnotatedStr
         if (settingsTab == 1) {
         SettingsSection("ПИНГ И ПРОВЕРКИ") {
             var pingTimeout by remember { mutableIntStateOf(vpnPrefs.getInt("ping_timeout_seconds", 5).coerceIn(2, 15)) }
+            Text("УМНЫЕ ЦЕЛИ ПИНГА", color = Muted, fontSize = 9.sp, letterSpacing = 1.sp)
+            Text("Одна цель на строку: название|HTTPS-адрес. Эти варианты появятся при долгом нажатии на «Пинг».", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+            OutlinedTextField(
+                value = pingEndpointsConfig,
+                onValueChange = { pingEndpointsConfig = it; vpnPrefs.edit().putString("ping_endpoints", it).apply() },
+                modifier = Modifier.fillMaxWidth().padding(top = 7.dp, bottom = 10.dp),
+                minLines = 3,
+                maxLines = 6,
+                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.sp, color = White),
+                label = { Text("Цели проверки") },
+                placeholder = { Text("Telegram|https://telegram.org/") },
+                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = White, unfocusedTextColor = White, focusedBorderColor = Accent, unfocusedBorderColor = Surface2, cursorColor = Accent)
+            )
             Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Тайм-аут проверки", color = White, modifier = Modifier.weight(1f), fontSize = 12.sp)
@@ -2450,9 +2736,40 @@ private fun highlightJson(source: String): androidx.compose.ui.text.AnnotatedStr
                                     updateProgress = 0
                                     try {
                                         val targetRelease = selectedRelease ?: latestRelease!!
-                                        val apk = AppUpdater.download(context, targetRelease) { updateProgress = it }
-                                        AppUpdater.install(context, apk)
-                                        updateMessage = "APK проверен по SHA-256. Открываем системный установщик…"
+                                        val updatePrefs = context.getSharedPreferences("helium_updates", Context.MODE_PRIVATE)
+                                        val previousId = updatePrefs.getLong("download_id", 0L)
+                                        val previousTag = updatePrefs.getString("download_tag", null)
+                                        val previousStatus = if (previousTag == targetRelease.tagName) AppUpdater.queryPersistent(context, previousId) else null
+                                        val downloadId = if (previousStatus != null &&
+                                            (previousStatus.status == android.app.DownloadManager.STATUS_RUNNING ||
+                                             previousStatus.status == android.app.DownloadManager.STATUS_PENDING ||
+                                             previousStatus.status == android.app.DownloadManager.STATUS_PAUSED ||
+                                             previousStatus.status == android.app.DownloadManager.STATUS_SUCCESSFUL)) {
+                                            previousId
+                                        } else {
+                                            AppUpdater.enqueuePersistent(context, targetRelease)
+                                        }
+                                        updateMessage = "Загрузка выполняется системной службой Android. Её можно продолжить после закрытия Helium."
+                                        var finished = false
+                                        while (!finished) {
+                                            val state = AppUpdater.queryPersistent(context, downloadId)
+                                                ?: throw IllegalStateException("Системная загрузка не найдена")
+                                            updateProgress = state.progress
+                                            when (state.status) {
+                                                android.app.DownloadManager.STATUS_SUCCESSFUL -> {
+                                                    val apk = AppUpdater.verifiedDownloadedApk(context, targetRelease)
+                                                    AppUpdater.install(context, apk)
+                                                    updateMessage = "APK загружен и проверен. Открываем системный установщик…"
+                                                    finished = true
+                                                }
+                                                android.app.DownloadManager.STATUS_FAILED ->
+                                                    throw IllegalStateException("Загрузка прервана системой (код ${state.reason}). Нажмите повторить.")
+                                                else -> {
+                                                    updateMessage = "Загрузка APK: ${state.progress}%. Она продолжится и после закрытия приложения."
+                                                    kotlinx.coroutines.delay(900)
+                                                }
+                                            }
+                                        }
                                     } catch (error: Exception) {
                                         updateMessage = "Не удалось установить обновление: ${error.message ?: error.javaClass.simpleName}"
                                     } finally {

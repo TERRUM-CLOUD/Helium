@@ -1,6 +1,9 @@
 package cloud.terrum.helium
 
 import android.content.Context
+import android.app.DownloadManager
+import android.database.Cursor
+import android.os.Environment
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -180,6 +183,64 @@ object AppUpdater {
         } finally {
             connection.disconnect()
         }
+    }
+
+    data class DownloadStatus(val status: Int, val progress: Int, val reason: Int = 0)
+
+    /** Android system download service survives Activity/process death and retries interrupted transfers. */
+    fun enqueuePersistent(context: Context, release: AppRelease): Long {
+        val safeTag = release.tagName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val request = DownloadManager.Request(Uri.parse(release.downloadUrl)).apply {
+            setTitle("Helium ${release.tagName}")
+            setDescription("Загрузка обновления Helium")
+            setMimeType("application/vnd.android.package-archive")
+            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            setAllowedOverMetered(true)
+            setAllowedOverRoaming(true)
+            setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, "helium-update-$safeTag.apk")
+            addRequestHeader("User-Agent", USER_AGENT)
+        }
+        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val id = manager.enqueue(request)
+        context.getSharedPreferences("helium_updates", Context.MODE_PRIVATE).edit()
+            .putLong("download_id", id)
+            .putString("download_tag", release.tagName)
+            .putString("download_sha256", release.sha256 ?: "")
+            .putLong("download_size", release.sizeBytes)
+            .apply()
+        return id
+    }
+
+    fun queryPersistent(context: Context, id: Long): DownloadStatus? {
+        if (id <= 0L) return null
+        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val cursor: Cursor = manager.query(DownloadManager.Query().setFilterById(id)) ?: return null
+        cursor.use {
+            if (!it.moveToFirst()) return null
+            val status = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+            val reason = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+            val downloaded = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+            val total = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+            val progress = if (total > 0) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+            return DownloadStatus(status, progress, reason)
+        }
+    }
+
+    fun verifiedDownloadedApk(context: Context, release: AppRelease): File {
+        val safeTag = release.tagName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val file = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "helium-update-$safeTag.apk")
+        if (!file.isFile || file.length() <= 0L) throw IllegalStateException("APK ещё не загружен")
+        if (release.sizeBytes > 0 && file.length() != release.sizeBytes) throw IllegalStateException("Размер APK не совпадает с релизом")
+        if (release.sha256 != null) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) { val count = input.read(buffer); if (count < 0) break; digest.update(buffer, 0, count) }
+            }
+            val actual = digest.digest().joinToString("") { "%02x".format(it) }
+            if (!actual.equals(release.sha256, true)) throw SecurityException("SHA-256 APK не совпадает с опубликованной контрольной суммой")
+        }
+        return file
     }
 
     fun install(context: Context, apk: File): Boolean {
