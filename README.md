@@ -1,4 +1,5 @@
 # Helium
+[![GitHub all releases](https://img.shields.io/github/downloads/TERRUM-CLOUD/Helium/total.svg)](https://github.com/TERRUM-CLOUD/Helium/releases)
 
 **Helium** is an Android VPN client built around Xray / libXray. It offers a deliberately simple connection experience alongside a PRO workspace for users who want detailed server information and network diagnostics.
 
